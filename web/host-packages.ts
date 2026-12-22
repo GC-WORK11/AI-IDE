@@ -16,25 +16,28 @@ export type HostPackageManifest = {
 export class HostPackages {
   private constructor(
     private readonly directory: string,
-    readonly manifest: HostPackageManifest,
+    private manifest: HostPackageManifest,
   ) {}
 
-  static async load(directoryInput: string): Promise<HostPackages | null> {
-    const directory = resolve(directoryInput);
-    let manifest: HostPackageManifest;
-    try {
-      manifest = JSON.parse(await readFile(join(directory, "host-packages.json"), "utf8"));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-      throw error;
-    }
+  private static async readManifest(directory: string): Promise<HostPackageManifest> {
+    const manifest: HostPackageManifest = JSON.parse(await readFile(join(directory, "host-packages.json"), "utf8"));
     if (!manifest || typeof manifest.version !== "string" || !manifest.artifacts)
       throw new Error("Invalid host package manifest");
     for (const artifact of Object.values(manifest.artifacts)) {
       if (!PACKAGE_NAME.test(artifact.file) || !HEX.test(artifact.sha256))
         throw new Error("Invalid host package manifest entry");
     }
-    return new HostPackages(directory, manifest);
+    return manifest;
+  }
+
+  static async load(directoryInput: string): Promise<HostPackages | null> {
+    const directory = resolve(directoryInput);
+    try {
+      return new HostPackages(directory, await this.readManifest(directory));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    }
   }
 
   checksum(target: string): string {
@@ -54,6 +57,7 @@ export class HostPackages {
     nonce: string;
     close(): Promise<void>;
   }> {
+    this.manifest = await HostPackages.readManifest(this.directory);
     const nonce = randomBytes(18).toString("base64url");
     const prefix = `/pkg/${nonce}/`;
     const server: Server = createServer(
