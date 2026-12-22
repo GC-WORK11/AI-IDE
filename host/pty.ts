@@ -62,7 +62,10 @@ export class PtyManager {
     const { writeFile, mkdir } = await import("node:fs/promises");
     const { join } = await import("node:path");
     const { tmpdir } = await import("node:os");
-    const dir = join(tmpdir(), "ai-ide-pty");
+    // Unique per-process directory: a predictable shared-tmp path would let
+    // another local user pre-seed the helper on multi-user machines.
+    const { randomBytes } = await import("node:crypto");
+    const dir = join(tmpdir(), `ai-ide-pty-${process.pid}-${randomBytes(6).toString("hex")}`);
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const path = join(dir, "pty-helper.py");
     await writeFile(path, helperSource, { mode: 0o700 });
