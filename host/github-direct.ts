@@ -1,7 +1,6 @@
 import { execFile } from "node:child_process";
-import { access, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
-import { join } from "node:path";
 
 const exec = promisify(execFile);
 const API = "https://api.github.com";
@@ -122,7 +121,7 @@ function itemBase(row: any, pull: boolean) {
     number: row.number,
     title: row.title ?? "",
     url: row.html_url ?? row.url ?? "",
-    state: pull && row.merged ? "MERGED" : upper(row.state),
+    state: pull && (row.merged || row.merged_at || row.pull_request?.merged_at) ? "MERGED" : upper(row.state),
     stateReason: row.state_reason ? upper(row.state_reason) : undefined,
     createdAt: row.created_at ?? "",
     updatedAt: row.updated_at ?? "",
@@ -138,10 +137,19 @@ function itemBase(row: any, pull: boolean) {
 }
 
 async function graphql(token: string, query: string, variables: Record<string, unknown>): Promise<string> {
-  return api(token, "graphql", {
+  const text = await api(token, "graphql", {
     method: "POST",
     body: { query, variables },
   });
+  try {
+    const parsed = JSON.parse(text) as { errors?: Array<{ message?: string }> };
+    if (parsed.errors?.length)
+      throw new Error(parsed.errors[0]?.message || "GitHub GraphQL request failed");
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new Error("GitHub GraphQL returned invalid JSON");
+    throw error;
+  }
+  return text;
 }
 
 async function fieldValue(value: string): Promise<unknown> {
@@ -192,6 +200,26 @@ async function authenticatedLogin(token: string): Promise<string> {
   return row.login ?? "";
 }
 
+async function restRows(
+  token: string,
+  path: string,
+  limit: number,
+  keep: (row: any) => boolean = () => true,
+  maxPages = 10,
+): Promise<any[]> {
+  const rows: any[] = [];
+  for (let page = 1; page <= maxPages && rows.length < limit; page++) {
+    const separator = path.includes("?") ? "&" : "?";
+    const result = JSON.parse(await api(
+      token,
+      `${path}${separator}per_page=100&page=${page}`,
+    )) as any[];
+    rows.push(...result.filter(keep));
+    if (!Array.isArray(result) || result.length < 100) break;
+  }
+  return rows;
+}
+
 async function directList(token: string, args: string[]): Promise<string> {
   const kind = args[0];
   const pull = kind === "pr";
@@ -201,10 +229,11 @@ async function directList(token: string, args: string[]): Promise<string> {
   const search = String(flag(args, "--search") ?? "").trim();
   let rows: any[] = [];
   if (search) {
+    const hasStateQualifier = /(?:^|\s)(?:is:(?:open|closed|merged)|state:\S+|merged:\S+|closed:\S+)/i.test(search);
     const parts = [
       `repo:${repo}`,
       pull ? "is:pr" : "is:issue",
-      ...(state === "all" ? [] : [`is:${state}`]),
+      ...(state === "all" || hasStateQualifier ? [] : [`is:${state}`]),
       search,
     ];
     if (args.includes("@me")) parts.push("assignee:@me");
@@ -217,13 +246,16 @@ async function directList(token: string, args: string[]): Promise<string> {
     let assignee = String(flag(args, "--assignee") ?? "");
     if (assignee === "@me") assignee = await authenticatedLogin(token);
     if (pull) {
-      rows = JSON.parse(await api(token, `${repoPath(repo)}/pulls?state=${state === "all" ? "all" : state}&per_page=100`)) as any[];
-      if (assignee) rows = rows.filter((row) => (row.assignees ?? []).some((rowUser: any) => rowUser.login === assignee) || row.assignee?.login === assignee);
+      rows = await restRows(
+        token,
+        `${repoPath(repo)}/pulls?state=${state === "all" ? "all" : state}`,
+        limit,
+        (row) => !assignee || (row.assignees ?? []).some((rowUser: any) => rowUser.login === assignee) || row.assignee?.login === assignee,
+      );
     } else {
-      const query = new URLSearchParams({ state: state === "all" ? "all" : state, per_page: "100" });
+      const query = new URLSearchParams({ state: state === "all" ? "all" : state });
       if (assignee) query.set("assignee", assignee);
-      rows = (JSON.parse(await api(token, `${repoPath(repo)}/issues?${query}`)) as any[])
-        .filter((row) => !row.pull_request);
+      rows = await restRows(token, `${repoPath(repo)}/issues?${query}`, limit, (row) => !row.pull_request);
     }
     rows = rows.slice(0, limit);
   }
@@ -231,49 +263,68 @@ async function directList(token: string, args: string[]): Promise<string> {
 }
 
 async function statusCheckRollup(token: string, repo: string, sha: string): Promise<unknown[]> {
+  let graphQLError: unknown;
   if (/^[0-9a-f]{40}$/i.test(sha)) {
     try {
       const [owner, name] = splitRepo(repo);
-      const result = JSON.parse(await graphql(
-        token,
-        `query($owner:String!,$name:String!,$oid:GitObjectID!){
-          repository(owner:$owner,name:$name){
-            object(oid:$oid){
-              ... on Commit {
-                statusCheckRollup {
-                  contexts(first:100) {
-                    nodes {
-                      __typename
-                      ... on StatusContext { context state targetUrl createdAt }
-                      ... on CheckRun {
-                        name
-                        checkSuite { workflowRun { workflow { name } } }
-                        status conclusion startedAt completedAt detailsUrl
+      const nodes: any[] = [];
+      let after: string | null = null;
+      for (let page = 0; page < 10; page++) {
+        const result = JSON.parse(await graphql(
+          token,
+          `query($owner:String!,$name:String!,$oid:GitObjectID!,$after:String){
+            repository(owner:$owner,name:$name){
+              object(oid:$oid){
+                ... on Commit {
+                  statusCheckRollup {
+                    contexts(first:100,after:$after) {
+                      nodes {
+                        __typename
+                        ... on StatusContext { context state targetUrl createdAt }
+                        ... on CheckRun {
+                          name
+                          checkSuite { workflowRun { workflow { name } } }
+                          status conclusion startedAt completedAt detailsUrl
+                        }
                       }
+                      pageInfo { hasNextPage endCursor }
                     }
                   }
                 }
               }
             }
-          }
-        }`,
-        { owner, name, oid: sha },
-      )) as any;
-      const nodes = result.data?.repository?.object?.statusCheckRollup?.contexts?.nodes;
-      if (Array.isArray(nodes)) {
-        return nodes.map((check) => ({
-          ...check,
-          workflowName: check?.checkSuite?.workflowRun?.workflow?.name ?? "",
-        }));
+          }`,
+          { owner, name, oid: sha, after },
+        )) as any;
+        const contexts = result.data?.repository?.object?.statusCheckRollup?.contexts;
+        if (!Array.isArray(contexts?.nodes)) throw new Error("GitHub did not return status checks");
+        nodes.push(...contexts.nodes);
+        if (!contexts.pageInfo?.hasNextPage) break;
+        after = contexts.pageInfo.endCursor ?? null;
+        if (!after) break;
       }
-    } catch {
-      // REST below covers tokens or enterprise instances without this GraphQL shape.
+      return nodes.map((check) => ({
+        ...check,
+        workflowName: check?.checkSuite?.workflowRun?.workflow?.name ?? "",
+      }));
+    } catch (error) {
+      graphQLError = error;
     }
   }
   const checks: unknown[] = [];
+  const restErrors: unknown[] = [];
   try {
-    const runs = JSON.parse(await api(token, `${repoPath(repo)}/commits/${sha}/check-runs?per_page=100`)) as { check_runs?: any[] };
-    checks.push(...(runs.check_runs ?? []).map((check) => ({
+    const runRows: any[] = [];
+    for (let page = 1; page <= 10; page++) {
+      const runs = JSON.parse(await api(
+        token,
+        `${repoPath(repo)}/commits/${sha}/check-runs?per_page=100&page=${page}`,
+      )) as { check_runs?: any[] };
+      const batch = runs.check_runs ?? [];
+      runRows.push(...batch);
+      if (batch.length < 100) break;
+    }
+    checks.push(...runRows.map((check) => ({
       __typename: "CheckRun",
       name: check.name ?? "",
       workflowName: "",
@@ -283,21 +334,23 @@ async function statusCheckRollup(token: string, repo: string, sha: string): Prom
       startedAt: check.started_at ?? null,
       completedAt: check.completed_at ?? null,
     })));
-  } catch {
-    // Older permission sets can read statuses but not check runs.
+  } catch (error) {
+    restErrors.push(error);
   }
   try {
-    const status = JSON.parse(await api(token, `${repoPath(repo)}/commits/${sha}/status`)) as { statuses?: any[] };
-    checks.push(...(status.statuses ?? []).map((check) => ({
+    const statuses = await restRows(token, `${repoPath(repo)}/commits/${sha}/statuses`, 1000);
+    checks.push(...statuses.map((check) => ({
       __typename: "StatusContext",
       context: check.context ?? "",
       state: upper(check.state),
       targetUrl: check.target_url ?? "",
       createdAt: check.created_at ?? null,
     })));
-  } catch {
-    // Statuses are optional.
+  } catch (error) {
+    restErrors.push(error);
   }
+  if (restErrors.length) throw restErrors[0];
+  if (!checks.length && graphQLError && !/^[0-9a-f]{40}$/i.test(sha)) throw graphQLError;
   return checks;
 }
 
@@ -339,7 +392,7 @@ async function directView(token: string, cwd: string, args: string[]): Promise<s
   };
   const fields = selectedFields(args);
   if (pull && fields.includes("files")) {
-    const files = JSON.parse(await api(token, `${repoPath(repo)}/pulls/${number}/files?per_page=100`)) as any[];
+    const files = await restRows(token, `${repoPath(repo)}/pulls/${number}/files`, 1000);
     mapped.files = files.map((file) => ({
       path: file.filename ?? "",
       additions: file.additions ?? 0,
@@ -402,32 +455,12 @@ async function gitText(cwd: string, args: string[]): Promise<string> {
   return stdout.trim();
 }
 
-async function pullRequestTemplate(cwd: string): Promise<string> {
-  const candidates = [
-    ".github/PULL_REQUEST_TEMPLATE.md",
-    ".github/pull_request_template.md",
-    "PULL_REQUEST_TEMPLATE.md",
-    "pull_request_template.md",
-    "docs/PULL_REQUEST_TEMPLATE.md",
-    "docs/pull_request_template.md",
-  ];
-  for (const candidate of candidates) {
-    const path = join(cwd, ...candidate.split("/"));
-    try {
-      await access(path);
-      return (await readFile(path, "utf8")).trim();
-    } catch {
-      // Try the next conventional location.
-    }
-  }
-  return "";
-}
-
 async function filledPullRequest(token: string, cwd: string, repo: string): Promise<{ title: string; body: string; base: string; head: string }> {
   const head = await gitText(cwd, ["branch", "--show-current"]);
   if (!head) throw new Error("No branch is checked out");
   const repository = JSON.parse(await api(token, repoPath(repo))) as { default_branch?: string };
-  const base = repository.default_branch || "main";
+  const configuredBase = await gitText(cwd, ["config", "--get", `branch.${head}.gh-merge-base`]).catch(() => "");
+  const base = configuredBase || repository.default_branch || "main";
   let start = "";
   for (const ref of [`origin/${base}`, base]) {
     start = await gitText(cwd, ["rev-parse", "--verify", ref]).catch(() => "");
@@ -443,14 +476,12 @@ async function filledPullRequest(token: string, cwd: string, repo: string): Prom
       return { title: title.trim(), body: rest.join("\x00").trim() };
     });
   if (!commits.length) throw new Error("This branch has no commits ahead of its base");
-  const template = await pullRequestTemplate(cwd);
-  const fillBody = (body: string) => template || body;
   if (commits.length === 1) {
-    return { title: commits[0].title, body: fillBody(commits[0].body), base, head };
+    return { title: commits[0].title, body: commits[0].body, base, head };
   }
   return {
     title: head,
-    body: fillBody(commits.map((commit) => `- ${commit.title}`).join("\n")),
+    body: commits.map((commit) => `- ${commit.title}`).join("\n"),
     base,
     head,
   };

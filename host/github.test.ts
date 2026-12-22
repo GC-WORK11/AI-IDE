@@ -96,7 +96,7 @@ it("uses scoped OAuth credentials directly for GitHub inbox reads without gh", a
         deletions: 0,
       }), { status: 200 });
     }
-    if (url.endsWith("/pulls/7/files?per_page=100")) {
+    if (url.includes("/pulls/7/files?")) {
       return new Response(JSON.stringify([{ filename: "a", additions: 1, deletions: 0 }]), { status: 200 });
     }
     if (url.endsWith("/graphql")) {
@@ -269,8 +269,17 @@ it("fills pull request metadata from commits through the direct GitHub API", asy
   await withGithubToken(token, () => githubGh(repo, ["pr", "create", "--fill"]));
   expect(calls.filter((call) => call.method === "POST").at(-1)?.body).toEqual({
     title: "Direct title",
-    body: "Template body",
+    body: "Direct body",
     base: "main",
+    head: "feature",
+  });
+
+  const baseRevision = execFileSync("git", ["rev-parse", "origin/main"], { cwd: repo, encoding: "utf8" }).trim();
+  execFileSync("git", ["update-ref", "refs/remotes/origin/develop", baseRevision], { cwd: repo });
+  execFileSync("git", ["config", "branch.feature.gh-merge-base", "develop"], { cwd: repo });
+  await withGithubToken(token, () => githubGh(repo, ["pr", "create", "--fill"]));
+  expect(calls.filter((call) => call.method === "POST").at(-1)?.body).toMatchObject({
+    base: "develop",
     head: "feature",
   });
 });
@@ -352,11 +361,111 @@ it("bounds oversized direct pull-request diff downloads", async () => {
         html_url: "https://github.com/owner/repo/pull/7",
       }), { status: 200 });
     }
-    if (url.endsWith("/pulls/7/files?per_page=100"))
+    if (url.includes("/pulls/7/files?"))
       return new Response(JSON.stringify([]), { status: 200 });
     return new Response("not found", { status: 404, statusText: "Not Found" });
   }));
   const diff = await withGithubToken(token, () => githubPrDiff(".", "owner/repo", 7, false)) as any;
   expect(diff.truncated).toBe(true);
   expect(diff.patch).toBe("");
+});
+
+it("surfaces direct GraphQL mutation errors", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/pulls/7") && init?.method !== "PATCH")
+      return new Response(JSON.stringify({ node_id: "PR_id" }), { status: 200 });
+    if (url.endsWith("/graphql"))
+      return new Response(JSON.stringify({ errors: [{ message: "permission denied" }] }), { status: 200 });
+    return new Response("not found", { status: 404, statusText: "Not Found" });
+  }));
+  await expect(withGithubToken(token, () => githubPrAction(".", "owner/repo", 7, "ready")))
+    .rejects.toThrow("permission denied");
+});
+
+it("maps merged pull-request list states from REST merged metadata", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify([{
+    number: 8,
+    title: "Merged",
+    html_url: "https://github.com/owner/repo/pull/8",
+    state: "closed",
+    merged_at: "2026-01-01T00:00:00Z",
+  }]), { status: 200 })));
+  const rows = await withGithubToken(token, () => githubWorkItems(".", "owner/repo", "pr", false, "all", "", 10)) as any[];
+  expect(rows[0].state).toBe("MERGED");
+});
+
+it("paginates mixed issue lists until enough real issues are visible", async () => {
+  const urls: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    urls.push(url);
+    if (/[?&]page=1(?:&|$)/.test(url)) {
+      return new Response(JSON.stringify(Array.from({ length: 100 }, (_, index) => ({
+        number: index + 1,
+        title: "Pull",
+        pull_request: {},
+      }))), { status: 200 });
+    }
+    return new Response(JSON.stringify([{ number: 101, title: "Real issue", state: "open" }]), { status: 200 });
+  }));
+  const rows = await withGithubToken(token, () => githubWorkItems(".", "owner/repo", "issue", false, "open", "", 1)) as any[];
+  expect(rows[0].number).toBe(101);
+  expect(urls.some((url) => url.includes("page=2"))).toBe(true);
+});
+
+it("does not inject default state when search has an explicit state qualifier", async () => {
+  const urls: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    urls.push(String(input));
+    return new Response(JSON.stringify({ items: [] }), { status: 200 });
+  }));
+  await withGithubToken(token, () => githubWorkItems(".", "owner/repo", "issue", false, "open", "is:closed regression", 10));
+  const query = decodeURIComponent(new URL(urls[0]).searchParams.get("q") ?? "");
+  expect(query).toContain("is:closed regression");
+  expect(query).not.toContain("is:open");
+});
+
+it("paginates direct GraphQL status check rollups", async () => {
+  let graphQLOrder = 0;
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/pulls/7") && !new Headers(init?.headers).get("accept")?.includes("diff")) {
+      return new Response(JSON.stringify({
+        number: 7,
+        title: "Pull",
+        state: "open",
+        html_url: "https://github.com/owner/repo/pull/7",
+        head: { sha: "0123456789012345678901234567890123456789" },
+      }), { status: 200 });
+    }
+    if (url.endsWith("/graphql")) {
+      graphQLOrder++;
+      const first = graphQLOrder === 1;
+      return new Response(JSON.stringify({
+        data: {
+          repository: {
+            object: {
+              statusCheckRollup: {
+                contexts: {
+                  nodes: Array.from({ length: first ? 100 : 1 }, (_, index) => ({
+                    __typename: "CheckRun",
+                    name: `check-${first ? index + 1 : 101}`,
+                    checkSuite: { workflowRun: { workflow: { name: "CI" } } },
+                    status: "COMPLETED",
+                    conclusion: "SUCCESS",
+                  })),
+                  pageInfo: first ? { hasNextPage: true, endCursor: "cursor-1" } : { hasNextPage: false, endCursor: null },
+                },
+              },
+            },
+          },
+        },
+      }), { status: 200 });
+    }
+    return new Response("not found", { status: 404, statusText: "Not Found" });
+  }));
+  const checks = await withGithubToken(token, () => githubPrChecks(".", "owner/repo", 7)) as any;
+  expect(checks.checks).toHaveLength(101);
+  expect(graphQLOrder).toBe(2);
 });
