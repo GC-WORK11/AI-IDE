@@ -45,7 +45,7 @@ node host/package.mjs --target linux-x64
 
 ## GitHub sign-in
 
-Settings → GitHub can start GitHub device sign-in in the browser when `gh` is installed and `AI_ID_GITHUB_CLIENT_ID` is configured. AI-IDE opens GitHub, shows the one-time code, polls server-side, stores the OAuth credential in the server's private `github-auth.json` with owner-only permissions, refreshes it when GitHub returns refresh metadata, and injects it only into the child environment of GitHub operations. Existing `gh auth login` credentials continue to work as a fallback and are never copied into AI-IDE's store.
+Settings → GitHub can start GitHub device sign-in in the browser when `gh` is installed and `AI_ID_GITHUB_CLIENT_ID` is configured. AI-IDE opens GitHub, shows the one-time code, polls server-side, stores the OAuth credential in the server's private `github-auth.json` with owner-only permissions, refreshes it when GitHub returns refresh metadata, and injects it only into the child environment of GitHub operations, and forwards it only to the embedded machine, SSH-tunneled machines, HTTPS endpoints, or exact loopback endpoints. Existing `gh auth login` credentials continue to work as a fallback and are never copied into AI-IDE's store.
 
 ## Performance
 

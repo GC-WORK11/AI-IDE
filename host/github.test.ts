@@ -15,7 +15,7 @@ beforeEach(async () => {
     join(directory, "gh"),
     `#!/bin/sh
 if [ "$1" = "--version" ]; then echo 'gh version test'; exit 0; fi
-[ "$GH_TOKEN" = '${token}' ] && [ "$GITHUB_TOKEN" = '${token}' ] && [ -n "$GIT_CONFIG_VALUE_0" ] && echo ok || exit 1
+[ "$GH_TOKEN" = '${token}' ] && [ "$GITHUB_TOKEN" = '${token}' ] && echo ok || exit 1
 `,
     { mode: 0o700 },
   );

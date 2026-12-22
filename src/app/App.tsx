@@ -36,11 +36,9 @@ import {
   SessionStateContext,
   useWorkspaceSessionState,
 } from "../features/sessions/model/sessionStateStore";
-import {
-  handleAgentApp,
-  canAccessAgentAppProject,
-  type AppSessionListing,
-  type AppSessionPlacement,
+import type {
+  AppSessionListing,
+  AppSessionPlacement,
 } from "../features/agent-app/model/agentApp";
 import { submitWithSettlement } from "./model/managedSubmission";
 import {
@@ -142,7 +140,6 @@ import {
   type MonoActivitySelection,
 } from "../features/monos/model/monoActivity";
 import { MenuBar } from "./shell/MenuBar";
-import { FilePicker } from "../features/files/ui/FilePicker";
 import {
   DeleteSessionDialog,
   type SessionDeleteChoice,
@@ -843,6 +840,10 @@ import {
   setQuitWorkspace,
   type ResumedWorkspace,
 } from "./model/appLifecycle";
+
+const FilePicker = lazySurface(async () => ({
+  default: (await import("../features/files/ui/FilePicker")).FilePicker,
+}));
 
 const SearchView = lazySurface(
   async () => {
@@ -11424,6 +11425,9 @@ function Workspace({
         }
         const sourceMono =
           monoForSession(source.id) ?? findMono(habitRunMono(source.id) ?? "");
+        const { handleAgentApp, canAccessAgentAppProject } = await import(
+          "../features/agent-app/model/agentApp"
+        );
         const canAccessProject = (cwd: string) =>
           canAccessAgentAppProject(source, cwd, sourceMono?.projects);
         const sourceTurn = turnGen.current.get(source.id) ?? 0;

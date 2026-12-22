@@ -84,6 +84,7 @@ type GithubDeviceJob = {
   intervalMs: number;
   nextPollAt: number;
   cancelled: boolean;
+  accessToken?: string;
   exchange?: Promise<void>;
 };
 
@@ -113,6 +114,7 @@ async function githubForm<T>(url: string, fields: Record<string, string>): Promi
       "content-type": "application/x-www-form-urlencoded",
     },
     body: new URLSearchParams(fields),
+    signal: AbortSignal.timeout(15_000),
   });
   const value = await response.json().catch(() => ({})) as T & { error?: string; error_description?: string };
   if (!response.ok || value.error) {
@@ -126,6 +128,7 @@ class GithubAuthStore {
   private credential: GithubCredential | null = null;
   private refresh: Promise<GithubCredential | null> | null = null;
   private revision = 0;
+  private writes: Promise<void> = Promise.resolve();
 
   constructor(private readonly file: string) {}
 
@@ -143,18 +146,46 @@ class GithubAuthStore {
     return this.credential;
   }
 
-  async save(credential: GithubCredential): Promise<void> {
+  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const run = this.writes.then(operation, operation);
+    this.writes = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  revisionValue(): number {
+    return this.revision;
+  }
+
+  bumpRevision(): void {
     this.revision++;
-    this.credential = credential;
-    const temp = `${this.file}.${process.pid}.${Date.now()}.tmp`;
-    await writeFile(temp, JSON.stringify(credential), { mode: 0o600 });
-    await rename(temp, this.file);
+  }
+
+  async save(credential: GithubCredential, expectedRevision?: number): Promise<boolean> {
+    return this.enqueue(async () => {
+      if (expectedRevision !== undefined && expectedRevision !== this.revision)
+        return false;
+      const temp = `${this.file}.${process.pid}.${Date.now()}.tmp`;
+      await writeFile(temp, JSON.stringify(credential), { mode: 0o600 });
+      if (expectedRevision !== undefined && expectedRevision !== this.revision) {
+        await rm(temp, { force: true });
+        return false;
+      }
+      this.revision++;
+      this.credential = credential;
+      await rename(temp, this.file);
+      return true;
+    });
   }
 
   async clear(): Promise<void> {
-    this.revision++;
-    this.credential = null;
-    await rm(this.file, { force: true });
+    return this.enqueue(async () => {
+      this.revision++;
+      this.credential = null;
+      await rm(this.file, { force: true });
+    });
   }
 
   async usableToken(): Promise<string | null> {
@@ -194,7 +225,7 @@ class GithubAuthStore {
           tokenType: value.token_type,
         };
         if (revision !== this.revision) return null;
-        await this.save(next);
+        await this.save(next, revision);
         return next;
       } catch (error) {
         if (/invalid_grant/i.test(String(error))) await this.clear();
@@ -208,6 +239,7 @@ class GithubAuthStore {
 }
 
 async function finishGithubDeviceJob(job: GithubDeviceJob, store: GithubAuthStore): Promise<void> {
+  const revision = store.revisionValue();
   const value = await githubForm<{
     access_token?: string;
     refresh_token?: string;
@@ -224,14 +256,19 @@ async function finishGithubDeviceJob(job: GithubDeviceJob, store: GithubAuthStor
   );
   if (job.cancelled || !githubDeviceJobs.has(job.id)) return;
   if (!validGithubToken(value.access_token)) throw new Error("GitHub did not return an access token");
-  await store.save({
+  const saved = await store.save({
     accessToken: value.access_token,
     refreshToken: value.refresh_token,
     expiresAt: value.expires_in ? Date.now() + value.expires_in * 1000 : undefined,
     clientId: job.clientId,
     scope: value.scope,
     tokenType: value.token_type,
-  });
+  }, revision);
+  job.accessToken = value.access_token;
+  if (!saved || job.cancelled || !githubDeviceJobs.has(job.id)) {
+    if (store.current()?.accessToken === value.access_token) await store.clear();
+    throw new Error("cancelled: GitHub sign-in was cancelled");
+  }
 }
 
 const PROVIDER_CREDENTIAL_ENV: Partial<Record<RemoteProvider, string>> = {
@@ -730,12 +767,34 @@ export async function startWebServer(options: {
         if (machineId === "local") throw new Error("The embedded AI-IDE machine cannot be disconnected.");
         return connections.disconnect(machineId);
       }
-      case "remote_request":
-        return connections.request(
-          String(args.machineId ?? ""),
-          String(args.method ?? ""),
-          args.params ?? {},
-        );
+      case "remote_request": {
+        const machine = connections.stored(String(args.machineId ?? ""));
+        const method = String(args.method ?? "");
+        let params = args.params ?? {};
+        if (
+          method === "workspace.run" &&
+          params &&
+          typeof params === "object" &&
+          !Array.isArray(params) &&
+          githubCredentialTransportAllowed(machine)
+        ) {
+          const envelope = { ...(params as Record<string, unknown>) };
+          if (
+            envelope.args &&
+            typeof envelope.args === "object" &&
+            !Array.isArray(envelope.args)
+          ) {
+            const token = await githubAuth.usableToken();
+            if (token)
+              envelope.args = {
+                ...(envelope.args as Record<string, unknown>),
+                githubToken: token,
+              };
+          }
+          params = envelope;
+        }
+        return connections.request(machine.id, method, params);
+      }
       case "remote_ssh_begin":
         return connections.beginSsh(
           String(args.target ?? ""),
@@ -826,7 +885,12 @@ export async function startWebServer(options: {
       }
       case "git_github_connect_cancel": {
         const job = githubDeviceJobs.get(String(args.jobId ?? ""));
-        if (job) job.cancelled = true;
+        if (job) {
+          job.cancelled = true;
+          githubAuth.bumpRevision();
+          if (job.accessToken && githubAuth.current()?.accessToken === job.accessToken)
+            await githubAuth.clear();
+        }
         githubDeviceJobs.delete(String(args.jobId ?? ""));
         return null;
       }

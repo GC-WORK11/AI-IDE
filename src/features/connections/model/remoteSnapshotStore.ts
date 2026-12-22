@@ -43,22 +43,33 @@ function transaction<T>(
   });
 }
 
-function stripPreviewBytes(snapshot: HostSession): HostSession {
+const STORED_IMAGE_BYTES = 512 * 1024;
+const STORED_IMAGE_BYTES_PER_SNAPSHOT = 2 * 1024 * 1024;
+
+export function snapshotForStoredRemote(snapshot: HostSession): HostSession {
   let changed = false;
+  let imageBytes = 0;
   const blocks = snapshot.session.blocks.map((block) => {
     if (!block.attachments?.some((file) => file.data || file.previewUrl))
       return block;
+    let blockChanged = false;
+    const attachments = block.attachments.map((file) => {
+      if (!file.data && !file.previewUrl) return file;
+      const keepData =
+        file.data &&
+        file.size <= STORED_IMAGE_BYTES &&
+        imageBytes + file.size <= STORED_IMAGE_BYTES_PER_SNAPSHOT;
+      if (keepData) imageBytes += file.size;
+      if (keepData && !file.previewUrl) return file;
+      blockChanged = true;
+      const next = { ...file };
+      if (!keepData) delete next.data;
+      delete next.previewUrl;
+      return next;
+    });
+    if (!blockChanged) return block;
     changed = true;
-    return {
-      ...block,
-      attachments: block.attachments.map((file) => {
-        if (!file.data && !file.previewUrl) return file;
-        const next = { ...file };
-        delete next.data;
-        delete next.previewUrl;
-        return next;
-      }),
-    };
+    return { ...block, attachments };
   });
   return changed
     ? { ...snapshot, session: { ...snapshot.session, blocks } }
@@ -101,7 +112,7 @@ export async function writeStoredRemoteSnapshot(
       store.put({
         key,
         storedAt: Date.now(),
-        snapshot: stripPreviewBytes(snapshot),
+        snapshot: snapshotForStoredRemote(snapshot),
       } satisfies Row),
     );
     await pruneOldRows(db, key);

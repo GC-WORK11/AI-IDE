@@ -18,18 +18,30 @@ export function withGithubToken<T>(token: string, run: () => Promise<T>): Promis
 const MAX_BUFFER = 16 * 1024 * 1024;
 const MONOCODE_STAR_ENDPOINT = "/user/starred/hardbeat920/monocode";
 
-function ghEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {
+function baseGithubEnv(): NodeJS.ProcessEnv {
+  return {
     ...process.env,
     GIT_TERMINAL_PROMPT: "0",
     GH_PROMPT_DISABLED: "1",
     GH_PAGER: "cat",
     GIT_PAGER: "cat",
   };
+}
+
+function ghEnv(): NodeJS.ProcessEnv {
+  const env = baseGithubEnv();
   const token = githubRequestAuth.getStore()?.token;
   if (token) {
     env.GH_TOKEN = token;
     env.GITHUB_TOKEN = token;
+  }
+  return env;
+}
+
+function gitEnv(): NodeJS.ProcessEnv {
+  const env = baseGithubEnv();
+  const token = githubRequestAuth.getStore()?.token;
+  if (token) {
     const index = Number.parseInt(process.env.GIT_CONFIG_COUNT ?? "0", 10) || 0;
     env.GIT_CONFIG_COUNT = String(index + 1);
     env[`GIT_CONFIG_KEY_${index}`] = "http.https://github.com/.extraheader";
@@ -66,7 +78,7 @@ export async function git(root: string, args: string[], allowEmpty = false): Pro
   try {
     const { stdout } = await exec("git", args, {
       cwd: root,
-      env: ghEnv(),
+      env: gitEnv(),
       timeout: 30_000,
       maxBuffer: MAX_BUFFER,
     });

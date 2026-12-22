@@ -473,12 +473,29 @@ function ConnectedRemoteSession({
     const poll = async () => {
       let active = false;
       try {
+        const describePromise = described
+          ? undefined
+          : describeRemoteMachine(machine.id);
+        void describePromise?.catch(() => undefined);
         if (sessionId) await probeStoredSnapshot();
         if (stale()) return;
-        if (!described) {
-          const host = requireHostDescriptor(
-            await describeRemoteMachine(machine.id),
-          );
+        const known =
+          snapshotRef.current?.session.id === sessionId
+            ? snapshotRef.current
+            : undefined;
+        // Sync does not consume describe's result. Start both independent
+        // reads together, but still validate describe before using either.
+        const syncPromise = sessionId
+          ? loadRemoteSession(
+              machine.id,
+              sessionId,
+              known,
+              visibleRef.current,
+            )
+          : undefined;
+        void syncPromise?.catch(() => undefined);
+        if (describePromise) {
+          const host = requireHostDescriptor(await describePromise);
           if (host.environmentId !== machine.environmentId)
             throw new Error(
               "Host identity changed. Reconnect this machine before continuing.",
@@ -488,18 +505,7 @@ function ConnectedRemoteSession({
           setDescriptor(host);
           described = true;
         }
-        const known =
-          snapshotRef.current?.session.id === sessionId
-            ? snapshotRef.current
-            : undefined;
-        const next = sessionId
-          ? await loadRemoteSession(
-              machine.id,
-              sessionId,
-              known,
-              visibleRef.current,
-            )
-          : undefined;
+        const next = syncPromise ? await syncPromise : undefined;
         if (stale()) return;
         if (next && next.projectId !== project.projectId)
           throw new Error("This session belongs to a different host project");

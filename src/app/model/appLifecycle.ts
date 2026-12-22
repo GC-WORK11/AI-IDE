@@ -44,7 +44,13 @@ import {
 } from "../../features/workspace/model/workspaceSnapshot";
 import { loadWindowTransfer } from "./windowTransferBootstrap";
 import type { WindowTransferPayload } from "./windowTransfer";
-import { lastProjectPath, normalizeProjectPath, sameProjectPath } from "../../features/projects/model/recents";
+import {
+  isRemoteProjectPath,
+  lastProjectPath,
+  normalizeProjectPath,
+  sameProjectPath,
+} from "../../features/projects/model/recents";
+import { loadRemoteMachines } from "../../features/connections/model/connections";
 import type { ProjectReturnMemory } from "../../features/projects/model/projectReturn";
 
 export type { ResumedWorkspace };
@@ -219,6 +225,8 @@ export function loadBootWorkspace(): Promise<BootWorkspace> {
   if (!bootPromise) {
     bootPromise = (async () => {
       const hintedCwd = lastProjectPath();
+      if (hintedCwd && isRemoteProjectPath(hintedCwd))
+        void loadRemoteMachines().catch(() => undefined);
       const historyHint = listProjectHistory(hintedCwd);
       const windowTransfer = await loadWindowTransfer();
       if (windowTransfer) {

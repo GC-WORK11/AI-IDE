@@ -24,7 +24,7 @@ let cachedMachines: RemoteMachine[] = [];
 let machinesLoaded = false;
 let machinesRequest: Promise<RemoteMachine[]> | null = null;
 
-function loadRemoteMachines(): Promise<RemoteMachine[]> {
+export function loadRemoteMachines(): Promise<RemoteMachine[]> {
   machinesRequest ??= invoke<RemoteMachine[]>("remote_machines")
     .then((value) => {
       cachedMachines = Array.isArray(value) ? value : [];

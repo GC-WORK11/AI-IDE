@@ -1,3 +1,4 @@
+import { forEachConcurrent } from "../../../shared/lib/concurrent";
 import type { HostSession } from "./protocol";
 
 type Chunk = { data: string; offset: number; size: number };
@@ -44,9 +45,7 @@ export async function withRemoteAttachmentPreviews(
               let download = downloads.get(key);
               if (!download) {
                 download = (async () => {
-                  const pieces: string[] = [];
-                  let offset = 0;
-                  while (offset < file.size) {
+                  const readChunk = async (offset: number) => {
                     const chunk = await read({
                       sessionId: snapshot.session.id,
                       id: file.id,
@@ -61,10 +60,39 @@ export async function withRemoteAttachmentPreviews(
                         (chunk.offset - offset) % 3 !== 0)
                     )
                       throw new Error("Invalid image transfer");
-                    pieces.push(chunk.data);
-                    offset = chunk.offset;
+                    return chunk;
+                  };
+                  const sequential = async () => {
+                    const pieces: string[] = [];
+                    let offset = 0;
+                    while (offset < file.size) {
+                      const chunk = await readChunk(offset);
+                      pieces.push(chunk.data);
+                      offset = chunk.offset;
+                    }
+                    return pieces.join("");
+                  };
+
+                  if (file.size === 0) return "";
+                  const first = await readChunk(0);
+                  if (first.offset >= file.size) return first.data;
+                  const stride = first.offset;
+                  const offsets: number[] = [];
+                  for (let offset = stride; offset < file.size; offset += stride)
+                    offsets.push(offset);
+                  const chunks: Chunk[] = new Array(offsets.length);
+                  await forEachConcurrent(offsets, 4, async (offset, index) => {
+                    chunks[index] = await readChunk(offset);
+                  });
+                  let covered = first.offset;
+                  for (let index = 0; index < offsets.length; index += 1) {
+                    covered += chunks[index].offset - offsets[index];
                   }
-                  return pieces.join("");
+                  // Host chunks are immutable and fixed-stride, so a short read
+                  // should be impossible. Fall back to the old sequential path
+                  // rather than ever joining an image with a hole in it.
+                  if (covered !== file.size) return sequential();
+                  return [first.data, ...chunks.map((chunk) => chunk.data)].join("");
                 })().finally(() => downloads.delete(key));
                 downloads.set(key, download);
               }

@@ -48,7 +48,11 @@ function fixture(badChecksum = false) {
   const script = readFileSync("src-tauri/src/remote_bootstrap.sh", "utf8")
     .replace('BASE="$HOME/.monocode-host"', `BASE=${quote(base)}`)
     .replace("@@VERSION@@", quote(version))
-    .replace("@@RELEASE@@", "'https://example.invalid/releases'");
+    .replace("@@RELEASE@@", "'https://example.invalid/releases'")
+    .replace(
+      "@@CHECKSUM_CASES@@",
+      "linux-x64) EXPECTED='' ;;\n    linux-arm64) EXPECTED='' ;;",
+    );
   const run = (forceUpgrade = false) =>
     new Promise<{ code: number | null; out: string; error: string }>(
       (resolve, reject) => {

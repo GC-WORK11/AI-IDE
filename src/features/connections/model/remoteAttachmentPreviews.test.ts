@@ -67,3 +67,36 @@ it("keeps the transcript available when an image is missing", async () => {
     await withRemoteAttachmentPreviews("machine", value, undefined, read),
   ).toBe(value);
 });
+
+it("downloads fixed-stride image chunks concurrently without changing byte order", async () => {
+  const value = snapshot();
+  const file = value.session.blocks[0].attachments![0];
+  const bytes = "abcdefghijk";
+  file.size = bytes.length;
+  let active = 0;
+  let maxActive = 0;
+  const calls: number[] = [];
+  const read = vi.fn(async ({ offset }: { offset: number }) => {
+    calls.push(offset);
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    active -= 1;
+    const end = Math.min(offset + 3, bytes.length);
+    return {
+      offset: end,
+      size: bytes.length,
+      data: btoa(bytes.slice(offset, end)),
+    };
+  });
+  const result = await withRemoteAttachmentPreviews(
+    "machine",
+    value,
+    undefined,
+    read,
+  );
+  expect(result.session.blocks[0].attachments?.[0].data).toBe(btoa(bytes));
+  expect(calls).toEqual([0, 3, 6, 9]);
+  expect(maxActive).toBeGreaterThan(1);
+  expect(maxActive).toBeLessThanOrEqual(4);
+});

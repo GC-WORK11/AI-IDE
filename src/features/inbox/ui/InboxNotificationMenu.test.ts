@@ -111,16 +111,22 @@ it("uses already loaded Inbox activity immediately even when the provider stops 
       onSelectProject: vi.fn(), onOpenProject: vi.fn(), onOpenInbox: vi.fn(),
     });
   }
-  await act(async () => root.render(createElement(Harness)));
-  vi.mocked(listInboxItems).mockClear().mockImplementation(() => new Promise(() => {}));
-  const inbox = container.querySelector<HTMLElement>('button[aria-label="Inbox, new items"]')!;
+  vi.useFakeTimers();
+  try {
+    await act(async () => root.render(createElement(Harness)));
+    await act(async () => vi.advanceTimersByTimeAsync(3_000));
+    vi.mocked(listInboxItems).mockClear().mockImplementation(() => new Promise(() => {}));
+    const inbox = container.querySelector<HTMLElement>('button[aria-label="Inbox, new items"]')!;
   act(() => inbox.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true })));
   expect(button("Mark all as read").disabled).toBe(false);
   act(() => button("Mark all as read").click());
   expect(isInboxEntryUnseen(entry)).toBe(false);
   expect(container.querySelector('button[aria-label="Inbox"]')).not.toBeNull();
   expect(document.querySelector('[role="menu"][aria-label="Inbox actions"]')).toBeNull();
-  expect(listInboxItems).not.toHaveBeenCalled();
+    expect(listInboxItems).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("reopens known Inbox actions without a disabled loading frame", async () => {
