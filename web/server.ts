@@ -91,7 +91,7 @@ type GithubDeviceJob = {
 const githubDeviceJobs = new Map<string, GithubDeviceJob>();
 let githubCliStatusCache: { connected?: boolean; installed?: boolean; authenticated?: boolean; checkedAt: number } | null = null;
 let githubCliStatusProbe: Promise<void> | null = null;
-const GITHUB_DEVICE_SCOPE = "repo read:org offline_access";
+const GITHUB_DEVICE_SCOPE = "repo workflow read:org offline_access";
 
 function githubClientId(): string {
   const value = process.env.AI_ID_GITHUB_CLIENT_ID?.trim();
