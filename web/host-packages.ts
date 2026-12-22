@@ -57,12 +57,13 @@ export class HostPackages {
     nonce: string;
     close(): Promise<void>;
   }> {
-    this.manifest = await HostPackages.readManifest(this.directory);
+    const manifest = await HostPackages.readManifest(this.directory);
+    this.manifest = manifest;
     const nonce = randomBytes(18).toString("base64url");
     const prefix = `/pkg/${nonce}/`;
     const server: Server = createServer(
       { requestTimeout: 300_000, headersTimeout: 10_000 },
-      (request, response) => void this.serve(prefix, request, response),
+      (request, response) => void this.serve(manifest, prefix, request, response),
     );
     await new Promise<void>((resolvePromise, reject) => {
       server.once("error", reject);
@@ -83,6 +84,7 @@ export class HostPackages {
   }
 
   private async serve(
+    manifest: HostPackageManifest,
     prefix: string,
     request: IncomingMessage,
     response: ServerResponse,
@@ -94,7 +96,7 @@ export class HostPackages {
         return;
       }
       const file = url.pathname.slice(prefix.length);
-      const artifact = Object.values(this.manifest.artifacts).find((entry) => entry.file === file);
+      const artifact = Object.values(manifest.artifacts).find((entry) => entry.file === file);
       if (!artifact) {
         response.writeHead(404).end();
         return;
