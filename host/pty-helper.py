@@ -14,6 +14,7 @@ import select
 import signal
 import struct
 import sys
+import time
 import termios
 
 
@@ -21,7 +22,18 @@ def main() -> int:
     cols = int(sys.argv[1])
     rows = int(sys.argv[2])
     cwd = sys.argv[3]
-    shell = sys.argv[4] if len(sys.argv) > 4 else os.environ.get("SHELL", "/bin/sh")
+    if len(sys.argv) > 4 and sys.argv[4]:
+        shell = sys.argv[4]
+    else:
+        # The account shell, not whatever the service manager exported: a
+        # systemd/launchd-hosted IDE must open the shell the user actually
+        # has, with their login PATH and profile.
+        try:
+            import pwd
+
+            shell = os.environ.get("SHELL") or pwd.getpwuid(os.getuid()).pw_shell or "/bin/sh"
+        except Exception:
+            shell = os.environ.get("SHELL") or "/bin/sh"
 
     pid, master = os.forkpty()
     if pid == 0:
@@ -30,9 +42,14 @@ def main() -> int:
         except OSError:
             pass
         env = dict(os.environ)
-        env["TERM"] = env.get("TERM") or "xterm-256color"
+        # xterm.js speaks xterm control sequences regardless of what the host
+        # environment inherited.
+        env["TERM"] = "xterm-256color"
+        # A leading dash in argv[0] is the unix login-shell convention: the
+        # shell sources the user's login profile, so ssh-like environments
+        # get their real PATH and tools.
         try:
-            os.execvpe(shell, [shell], env)
+            os.execvpe(shell, ["-" + os.path.basename(shell)], env)
         except OSError:
             os._exit(127)
 
@@ -71,10 +88,34 @@ def main() -> int:
         except OSError:
             return 0
 
+    def session_members() -> list:
+        # Linux /proc: every process whose session id is the shell pid —
+        # foreground and background job groups alike. Empty off-Linux, where
+        # the group fallback below is the best available effort.
+        members = []
+        try:
+            for entry in os.listdir("/proc"):
+                if not entry.isdigit():
+                    continue
+                try:
+                    with open(f"/proc/{entry}/stat") as handle:
+                        stat = handle.read()
+                    close = stat.rindex(")")
+                    fields = stat[close + 2 :].split()
+                    # fields[0] is state (field 3); session is field 6.
+                    if int(fields[3]) == pid:
+                        members.append(int(entry))
+                except (OSError, ValueError, IndexError):
+                    continue
+        except OSError:
+            pass
+        return members
+
     def kill_session(kind: int) -> None:
         # forkpty makes the shell a session leader with pgid == pid, but jobs
         # it runs sit in their own foreground/background groups of the same
-        # session, so the foreground group must be signaled explicitly.
+        # session, so groups alone cannot reach every terminal job.
+        targets = set(session_members())
         groups = {pid}
         fg = foreground_group()
         if fg:
@@ -83,10 +124,12 @@ def main() -> int:
             try:
                 os.killpg(group, kind)
             except OSError:
-                try:
-                    os.kill(group, kind)
-                except OSError:
-                    pass
+                pass
+        for member in targets | groups:
+            try:
+                os.kill(member, kind)
+            except OSError:
+                pass
 
     terminating = [False]
 
@@ -212,6 +255,14 @@ def main() -> int:
             )
         except (ChildProcessError, OSError):
             child_status[0] = 0
+    if terminating[0]:
+        # A shell that exits promptly on SIGHUP can still leave a HUP-ignoring
+        # job behind; the alarm only covers a shell that itself lingers. Sweep
+        # whatever the session still holds before the helper exits — on both
+        # the reaped-in-loop and waited-after-loop paths.
+        signal.alarm(0)
+        time.sleep(0.1)
+        kill_session(signal.SIGKILL)
     return child_status[0]
 
 

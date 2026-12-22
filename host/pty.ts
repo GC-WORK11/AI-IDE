@@ -123,14 +123,26 @@ export class PtyManager {
     // for its id, so a stale helper can never contaminate a respawn.
     const live = () => this.terminals.get(id) === entry && !entry.exited;
     child.stderr.on("data", (chunk: Buffer) => {
+      // The control protocol is line-framed: only complete newline-terminated
+      // lines are interpreted, so a fragmented chunk can never resolve a
+      // truncated pgid and partial text cannot corrupt later answers.
       entry.stderrTail = (entry.stderrTail + chunk.toString("utf8")).slice(-4096);
-      const pidMatch = entry.stderrTail.match(/PID (\d+)/);
-      if (pidMatch) entry.shellPid = Number(pidMatch[1]);
-      for (const fgMatch of entry.stderrTail.matchAll(/FG (\d+)/g)) {
-        const waiter = entry.fgWaiters.shift();
-        if (waiter) waiter(Number(fgMatch[1]));
+      const newline = entry.stderrTail.lastIndexOf("\n");
+      if (newline < 0) return;
+      const complete = entry.stderrTail.slice(0, newline);
+      entry.stderrTail = entry.stderrTail.slice(newline + 1);
+      for (const line of complete.split("\n")) {
+        const pidMatch = /^PID (\d+)$/.exec(line);
+        if (pidMatch) {
+          entry.shellPid = Number(pidMatch[1]);
+          continue;
+        }
+        const fgMatch = /^FG (\d+)$/.exec(line);
+        if (fgMatch) {
+          const waiter = entry.fgWaiters.shift();
+          if (waiter) waiter(Number(fgMatch[1]));
+        }
       }
-      if (!entry.fgWaiters.length) entry.stderrTail = entry.stderrTail.replace(/FG \d+\n/g, "");
     });
     child.stdout.on("data", (chunk: Buffer) => {
       if (live()) this.emit("pty-data", { id, data: chunk.toString("base64") });
