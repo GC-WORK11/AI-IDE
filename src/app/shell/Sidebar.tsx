@@ -528,7 +528,38 @@ function SidebarComponent({
   const trafficLightsVisible = useTrafficLightsVisible();
   const remoteProject = isRemoteProjectPath(cwd);
   const tab: SidebarTabId = requestedTab;
-  const remote = useRemoteProjectSessions(cwd, remoteProject);
+  // Sidebar visibility is computed ahead of the remote-session hook so a
+  // hidden panel never starts the host polling that only its rows need.
+  const showProjectRail = Boolean(onSelectProject && onOpenProject);
+  // Settings live in the rail slot, so they keep it visible even when the
+  // project rail itself is collapsed.
+  const railVisible = showProjectRail && (projectRailOpen || settingsOpen);
+  const compactRailVisible =
+    compactProjectRail && showProjectRail && !railVisible;
+  const inProject = looksLikeProject(cwd);
+  const otherViewActive =
+    searchActive ||
+    inboxActive ||
+    notesActive ||
+    automationsActive ||
+    settingsOpen;
+  // The inset layout's links stay available without a project; only settings
+  // take their place. The classic sidebar is project-scoped.
+  const sidebarAvailable = inset
+    ? !settingsOpen
+    : !otherViewActive && !monoViewActive && inProject;
+  // With the sidebar collapsed beside the compact rail, its tab shortcuts
+  // open the sidebar temporarily until the user clicks away.
+  const drawerMode = compactRailVisible && !open;
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const drawerVisible = drawerMode && drawerOpen && sidebarAvailable;
+  // The inset layout peeks a collapsed sidebar out over the workspace while
+  // the pointer rests on the window's left edge or the sidebar toggle.
+  const peekMode = inset && !open && sidebarAvailable;
+  const [peekOpen, setPeekOpen] = useState(false);
+  const peekVisible = peekMode && peekOpen;
+  const panelOpen = open || drawerVisible || peekVisible;
+  const remote = useRemoteProjectSessions(cwd, remoteProject && panelOpen);
   const hostProject = remoteProject ? remoteProjectFor(cwd) : undefined;
   const remoteChange = async (
     sessionId: string,
@@ -980,24 +1011,11 @@ function SidebarComponent({
     },
     { axis: "y" },
   );
-  const showProjectRail = Boolean(onSelectProject && onOpenProject);
-  // Settings live in the rail slot, so they keep it visible even when the
-  // project rail itself is collapsed.
-  const railVisible = showProjectRail && (projectRailOpen || settingsOpen);
   // Keep the full rail mounted after its first reveal so reopening does not
   // recreate every project row and restart their Git-stat subscriptions.
   const railMounted = useRef(railVisible);
   if (railVisible) railMounted.current = true;
-  const compactRailVisible =
-    compactProjectRail && showProjectRail && !railVisible;
-  const inProject = looksLikeProject(cwd);
   const showSidebarFooter = !projectRailOpen;
-  const otherViewActive =
-    searchActive ||
-    inboxActive ||
-    notesActive ||
-    automationsActive ||
-    settingsOpen;
   // A remembered Mono sits underneath these views; select it only while visible.
   const railMonos = monos
     ? { ...monos, activeId: otherViewActive ? undefined : monos.activeId }
@@ -1009,16 +1027,10 @@ function SidebarComponent({
   // automations, and lets new users open their first project and Settings.
   // It stays available without a project; only settings take its place.
   // The classic sidebar only has project-scoped tools and sessions.
-  const sidebarAvailable = inset
-    ? !settingsOpen
-    : !otherViewActive && !monoViewActive && inProject;
   const sidebarVisible = open && sidebarAvailable;
   // With the sidebar collapsed beside the compact rail, its tab shortcuts
   // open the sidebar temporarily until the user clicks away.
-  const drawerMode = compactRailVisible && !open;
-  const [drawerOpen, setDrawerOpen] = useState(false);
   const drawerRef = useRef<HTMLDivElement>(null);
-  const drawerVisible = drawerMode && drawerOpen && sidebarAvailable;
   // A dismissed drawer stays mounted while it slides shut. Anything that takes
   // its place (the pinned sidebar, another view) drops it at once.
   const [drawerMounted, setDrawerMounted] = useState(false);
@@ -1028,18 +1040,14 @@ function SidebarComponent({
   const drawerAnimation = useRef<Animation | null>(null);
   // The inset layout peeks a collapsed sidebar out over the workspace while
   // the pointer rests on the window's left edge or the sidebar toggle.
-  const peekMode = inset && !open && sidebarAvailable;
-  const [peekOpen, setPeekOpen] = useState(false);
   const peekOpenRef = useRef(false);
   peekOpenRef.current = peekOpen;
   const peekRef = useRef<HTMLDivElement>(null);
   const peekBackdropRef = useRef<HTMLDivElement>(null);
-  const peekVisible = peekMode && peekOpen;
   const [peekMounted, setPeekMounted] = useState(false);
   const peekClosing = peekMounted && !peekVisible && peekMode;
   const peekRendered = peekVisible || peekClosing;
   const peekAnimation = useRef<Animation[] | null>(null);
-  const panelOpen = open || drawerVisible || peekVisible;
   // Keep the hidden explorer intact when a chat tab changes worktrees. Its
   // rows and file icons only need rebuilding when Files is actually shown.
   // The inset layout's project tools follow the right panel rather than the
