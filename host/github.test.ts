@@ -263,6 +263,16 @@ it("fills pull request metadata from commits through the direct GitHub API", asy
     base: "main",
     head: "feature",
   });
+
+  await mkdir(join(repo, ".github"), { recursive: true });
+  await writeFile(join(repo, ".github", "pull_request_template.md"), "Template body");
+  await withGithubToken(token, () => githubGh(repo, ["pr", "create", "--fill"]));
+  expect(calls.filter((call) => call.method === "POST").at(-1)?.body).toEqual({
+    title: "Direct title",
+    body: "Template body",
+    base: "main",
+    head: "feature",
+  });
 });
 
 it("flattens direct GraphQL check workflow names into the gh status shape", async () => {

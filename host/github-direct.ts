@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { promisify } from "node:util";
+import { join } from "node:path";
 
 const exec = promisify(execFile);
 const API = "https://api.github.com";
@@ -380,6 +381,27 @@ async function gitText(cwd: string, args: string[]): Promise<string> {
   return stdout.trim();
 }
 
+async function pullRequestTemplate(cwd: string): Promise<string> {
+  const candidates = [
+    ".github/PULL_REQUEST_TEMPLATE.md",
+    ".github/pull_request_template.md",
+    "PULL_REQUEST_TEMPLATE.md",
+    "pull_request_template.md",
+    "docs/PULL_REQUEST_TEMPLATE.md",
+    "docs/pull_request_template.md",
+  ];
+  for (const candidate of candidates) {
+    const path = join(cwd, ...candidate.split("/"));
+    try {
+      await access(path);
+      return (await readFile(path, "utf8")).trim();
+    } catch {
+      // Try the next conventional location.
+    }
+  }
+  return "";
+}
+
 async function filledPullRequest(token: string, cwd: string, repo: string): Promise<{ title: string; body: string; base: string; head: string }> {
   const head = await gitText(cwd, ["branch", "--show-current"]);
   if (!head) throw new Error("No branch is checked out");
@@ -400,12 +422,14 @@ async function filledPullRequest(token: string, cwd: string, repo: string): Prom
       return { title: title.trim(), body: rest.join("\x00").trim() };
     });
   if (!commits.length) throw new Error("This branch has no commits ahead of its base");
+  const template = await pullRequestTemplate(cwd);
+  const fillBody = (body: string) => template || body;
   if (commits.length === 1) {
-    return { title: commits[0].title, body: commits[0].body, base, head };
+    return { title: commits[0].title, body: fillBody(commits[0].body), base, head };
   }
   return {
     title: head,
-    body: commits.map((commit) => `- ${commit.title}`).join("\n"),
+    body: fillBody(commits.map((commit) => `- ${commit.title}`).join("\n")),
     base,
     head,
   };
@@ -414,20 +438,20 @@ async function filledPullRequest(token: string, cwd: string, repo: string): Prom
 async function directPrCreate(token: string, cwd: string, args: string[]): Promise<string | undefined> {
   const repo = flag(args, "--repo") ?? await inferRepo(cwd);
   let title = flag(args, "--title");
-  let body = flag(args, "--body") ?? "";
+  let body = flag(args, "--body");
   let base = flag(args, "--base");
   let head = flag(args, "--head");
   if ((!title || !base || !head) && args.includes("--fill")) {
     const filled = await filledPullRequest(token, cwd, repo);
     title ??= filled.title;
-    body ||= filled.body;
+    body ??= filled.body;
     base ??= filled.base;
     head ??= filled.head;
   }
   if (!title || !base || !head) return undefined;
   const row = JSON.parse(await api(token, `${repoPath(repo)}/pulls`, {
     method: "POST",
-    body: { title, body, base, head },
+    body: { title, body: body ?? "", base, head },
   })) as { html_url?: string };
   return `${row.html_url ?? ""}\n`;
 }
