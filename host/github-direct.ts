@@ -245,12 +245,23 @@ async function directList(token: string, args: string[]): Promise<string> {
   } else {
     let assignee = String(flag(args, "--assignee") ?? "");
     if (assignee === "@me") assignee = await authenticatedLogin(token);
-    if (pull) {
+    if (pull && assignee) {
+      const parts = [
+        `repo:${repo}`,
+        "is:pr",
+        ...(state === "all" ? [] : [`is:${state}`]),
+        `assignee:${assignee}`,
+      ];
+      const result = JSON.parse(await api(
+        token,
+        `search/issues?q=${encodeURIComponent(parts.join(" "))}&per_page=${limit}&sort=created&order=desc`,
+      )) as { items?: any[] };
+      rows = result.items ?? [];
+    } else if (pull) {
       rows = await restRows(
         token,
         `${repoPath(repo)}/pulls?state=${state === "all" ? "all" : state}`,
         limit,
-        (row) => !assignee || (row.assignees ?? []).some((rowUser: any) => rowUser.login === assignee) || row.assignee?.login === assignee,
       );
     } else {
       const query = new URLSearchParams({ state: state === "all" ? "all" : state });
