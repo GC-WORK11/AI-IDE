@@ -57,9 +57,13 @@ vi.mock("../../sessions/ui/HarnessIcon", () => ({ HarnessIcon: () => null }));
 
 describe("HarnessUpdateNotice", () => {
   beforeEach(() => vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true));
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
 
   it("survives a StrictMode remount and updates from the card", async () => {
+    vi.useFakeTimers();
     const container = document.createElement("div");
     const root = createRoot(container);
     await act(async () => {
@@ -67,9 +71,7 @@ describe("HarnessUpdateNotice", () => {
         createElement(StrictMode, null, createElement(HarnessUpdateNotice)),
       );
     });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+    await act(async () => vi.advanceTimersByTimeAsync(5_000));
 
     const notice = document.body.querySelector(
       '[aria-label="Harness updates"]',
@@ -82,7 +84,7 @@ describe("HarnessUpdateNotice", () => {
     )!;
     await act(async () => {
       update.click();
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await Promise.resolve();
     });
     expect(notice?.textContent).toContain("Updated to 2.1.285");
     expect(refreshHarnessCatalogs).toHaveBeenCalledWith(["claude"], {

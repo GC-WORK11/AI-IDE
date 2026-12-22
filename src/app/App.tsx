@@ -2604,9 +2604,19 @@ function Workspace({
     }
   }, []);
 
+  const bootHistoryFresh = useRef(Boolean(bootHistoryCwd));
   useEffect(() => {
+    if (
+      bootHistoryFresh.current &&
+      bootHistoryCwd &&
+      sameProjectPath(sidebarCwd, bootHistoryCwd)
+    ) {
+      bootHistoryFresh.current = false;
+      return;
+    }
+    bootHistoryFresh.current = false;
     void refreshHistory(sidebarCwd);
-  }, [sidebarCwd, refreshHistory]);
+  }, [sidebarCwd, refreshHistory, bootHistoryCwd]);
 
   useEffect(() => {
     if (!inboxViewOpen) return;
@@ -4788,12 +4798,123 @@ function Workspace({
     [],
   );
 
+  const hydrateDeferredSession = useCallback(
+    async (sessionId: string): Promise<Session | null> => {
+      const deferred = sessionsRef.current.find(
+        (session) => session.id === sessionId,
+      );
+      if (!deferred?.transcriptDeferred) return deferred ?? null;
+
+      const restored = await loadStoredSession(sessionId);
+      const current = sessionsRef.current.find(
+        (session) => session.id === sessionId,
+      );
+      if (!current?.transcriptDeferred) return current ?? null;
+      if (restored) loadedSessionCache.current.delete(sessionId);
+
+      const replacement = restored
+        ? {
+            ...restored,
+            // Metadata-only stubs start with no blocks. Anything added while
+            // the stored transcript was loading is newer and belongs after it.
+            blocks: [...restored.blocks, ...current.blocks],
+            harness: current.harness,
+            model: current.model,
+            modelSettings: { ...current.modelSettings },
+            runtimeMode: current.runtimeMode,
+            branch: current.branch,
+            worktreeCwd: current.worktreeCwd,
+            worktreeRemoved: current.worktreeRemoved,
+            workspaceMode: current.workspaceMode,
+            worktreeBase: current.worktreeBase,
+            providerAccountId:
+              current.providerAccountId ?? restored.providerAccountId,
+            queuedMessages: current.queuedMessages ?? restored.queuedMessages,
+            inboxCard: current.inboxCard ?? restored.inboxCard,
+            noteCard: current.noteCard ?? restored.noteCard,
+            handoffCard: current.handoffCard ?? restored.handoffCard,
+            composerSeed: current.composerSeed ?? restored.composerSeed,
+            transcriptDeferred: undefined,
+          }
+        : { ...current, transcriptDeferred: undefined };
+      if (
+        restored &&
+        !restored.worktreeRemoved &&
+        restored.providerSessionId &&
+        isLiveHarness(restored.harness)
+      ) {
+        bindHarnessSession(
+          restored.harness,
+          restored.id,
+          restored.providerSessionId,
+          sessionWorkCwd(restored),
+          replacement.providerAccountId,
+          replacement.blocks,
+        );
+      }
+      lastPersisted.current.set(sessionId, persistFingerprint(replacement));
+      setSessions((sessions) => {
+        let changed = false;
+        const next = sessions.map((session) => {
+          if (session.id !== sessionId || !session.transcriptDeferred)
+            return session;
+          changed = true;
+          return replacement;
+        });
+        return changed ? next : sessions;
+      });
+      return replacement;
+    },
+    [loadStoredSession, setSessions],
+  );
+
+  useEffect(() => {
+    const tab = tabs.find((entry) => entry.id === activeTabId) ?? tabs[0];
+    if (!tab) return;
+    for (const id of leafIds(tab.layout)) {
+      if (
+        sessionsRef.current.some(
+          (session) => session.id === id && session.transcriptDeferred,
+        )
+      ) {
+        void hydrateDeferredSession(id);
+      }
+    }
+  }, [activeTabId, tabs, hydrateDeferredSession]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let timer: number | undefined;
+    const pump = () => {
+      if (cancelled) return;
+      const next = sessionsRef.current.find(
+        (session) => session.transcriptDeferred,
+      );
+      if (!next) return;
+      const again = () => {
+        if (!cancelled) timer = window.setTimeout(pump, 100);
+      };
+      void hydrateDeferredSession(next.id).then(again, again);
+    };
+    // Let the visible transcript, lazy pane code, and remote sync win the
+    // first network window before backfilling hidden transcripts one at a time.
+    timer = window.setTimeout(pump, 2_000);
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [hydrateDeferredSession]);
+
   const ensureOpenSession = useCallback(
     async (sessionId: string): Promise<Session | null> => {
       const open = sessionsRef.current.find(
         (session) => session.id === sessionId,
       );
-      if (open) return open;
+      if (open) {
+        return open.transcriptDeferred
+          ? hydrateDeferredSession(sessionId)
+          : open;
+      }
 
       openingSessionIds.current.add(sessionId);
       const restored = await loadStoredSession(sessionId);
@@ -4851,43 +4972,8 @@ function Workspace({
       }
       return restored;
     },
-    [loadStoredSession, refreshHistory, sidebarCwd],
+    [hydrateDeferredSession, loadStoredSession, refreshHistory, sidebarCwd],
   );
-
-  useEffect(() => {
-    const deferred = resumed?.deferredSessionIds ?? [];
-    if (deferred.length === 0) return;
-    let cancelled = false;
-    const timer = window.setTimeout(
-      () => {
-        void (async () => {
-          for (const sessionId of deferred) {
-            if (cancelled || removingSessionIds.current.has(sessionId)) continue;
-            const loaded = await loadStoredSession(sessionId);
-            if (!loaded || cancelled) continue;
-            loadedSessionCache.current.delete(sessionId);
-            const current = sessionsRef.current.find(
-              (session) => session.id === sessionId,
-            );
-            // A user may have started the metadata-only shell before its disk
-            // transcript arrived; never overwrite that newer in-memory turn.
-            if (!current || current.busy || current.blocks.length > 0) continue;
-            const next = sessionsRef.current.map((session) =>
-              session.id === sessionId ? loaded : session,
-            );
-            sessionsRef.current = next;
-            setSessions(next);
-            lastPersisted.current.set(loaded.id, persistFingerprint(loaded));
-          }
-        })();
-      },
-      import.meta.env.MODE === "web" ? 2000 : 250,
-    );
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [loadStoredSession, resumed]);
 
   const onPrefetchHistorySession = useCallback(
     (sessionId: string) => {
@@ -7278,6 +7364,10 @@ function Workspace({
       )
         return false;
       const storedCurrent = sessionsRef.current.find((s) => s.id === sessionId);
+      if (storedCurrent?.transcriptDeferred) {
+        void hydrateDeferredSession(sessionId);
+        return false;
+      }
       if (options?.appRequestId && !options.followsUp && storedCurrent?.busy)
         return false;
       if (
@@ -8685,6 +8775,7 @@ function Workspace({
       dismissNoticesForContinuedSession,
       enqueueHarnessEvent,
       flushHarnessEvents,
+      hydrateDeferredSession,
     ],
   );
   submitAfterProjectSyncRef.current = submitSession;

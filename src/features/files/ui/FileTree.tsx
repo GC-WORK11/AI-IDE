@@ -86,6 +86,8 @@ type Props = {
   rootLabel?: string;
   onOpenFile: OpenFileFn;
   onOpenTerminal?: (cwd: string) => void;
+  /** Whether the explorer pane itself is visible; hidden trees keep DOM/state but stop refreshing. */
+  active?: boolean;
   onFileMoved?: (from: string, to: string) => void;
   onFileDeleted?: (path: string) => void;
   onSearch?: () => void;
@@ -250,6 +252,7 @@ function explorerItems(
 // Chat updates rerender the sidebar even when Files is hidden. Keep its tree
 // intact unless file-tree props, local state, or subscriptions actually change.
 export const FileTree = memo(function FileTree({
+  active = true,
   cwd,
   compactHeader = false,
   rootLabel,
@@ -938,7 +941,7 @@ export const FileTree = memo(function FileTree({
   useEffect(() => {
     const unsub = subscribeDirsChanged(() => setEpoch((n) => n + 1));
     const onResume = () => {
-      if (!document.hidden) notifyDirsChanged();
+      if (active && !document.hidden) notifyDirsChanged();
     };
     window.addEventListener("focus", onResume);
     document.addEventListener("visibilitychange", onResume);
@@ -947,17 +950,24 @@ export const FileTree = memo(function FileTree({
       window.removeEventListener("focus", onResume);
       document.removeEventListener("visibilitychange", onResume);
     };
-  }, []);
+  }, [active]);
+
+  const wasActive = useRef(active);
+  useEffect(() => {
+    if (active && !wasActive.current) notifyDirsChanged();
+    wasActive.current = active;
+  }, [active]);
 
   useEffect(() => {
-    if (!cwd.startsWith(REMOTE_PATH_PREFIX)) return;
+    if (!active || !cwd.startsWith(REMOTE_PATH_PREFIX)) return;
     const timer = window.setInterval(() => {
       if (!document.hidden) notifyDirsChanged();
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [cwd]);
+  }, [cwd, active]);
 
   useEffect(() => {
+    if (!active) return;
     const hit = peekDir(cwd);
     if (hit) {
       setChildren(hit);
@@ -980,7 +990,7 @@ export const FileTree = memo(function FileTree({
     return () => {
       cancelled = true;
     };
-  }, [cwd, epoch]);
+  }, [cwd, epoch, active]);
 
   return (
     <TreeCtx.Provider

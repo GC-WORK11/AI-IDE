@@ -441,7 +441,10 @@ export function draftFromAutomation(automation: Automation): AutomationDraft {
 }
 
 let cachedAutomations: Automation[] | null = null;
+let automationsFetchedAt = 0;
+let automationsCacheEpoch = 0;
 let automationsRequest: Promise<Automation[]> | null = null;
+const AUTOMATIONS_BOOT_FRESH_MS = 5_000;
 
 /** Last successful list, for an immediate first render while refreshing. */
 export function peekAutomations(): Automation[] | null {
@@ -449,9 +452,19 @@ export function peekAutomations(): Automation[] | null {
 }
 
 export function listAutomations(): Promise<Automation[]> {
+  if (
+    cachedAutomations &&
+    Date.now() - automationsFetchedAt < AUTOMATIONS_BOOT_FRESH_MS
+  ) {
+    return Promise.resolve(cachedAutomations);
+  }
+  const epoch = automationsCacheEpoch;
   automationsRequest ??= invoke<Automation[]>("automations_list")
     .then((next) => {
-      cachedAutomations = next;
+      if (epoch === automationsCacheEpoch) {
+        cachedAutomations = next;
+        automationsFetchedAt = Date.now();
+      }
       return next;
     })
     .finally(() => {
@@ -581,6 +594,8 @@ export function subscribeAutomations(onChange: () => void): () => void {
   let unlisten: (() => void) | undefined;
   void listen(AUTOMATIONS_CHANGED, () => {
     cachedAutomations = null;
+    automationsFetchedAt = 0;
+    automationsCacheEpoch++;
     onChange();
   })
     .then((stop) => {
@@ -597,6 +612,8 @@ export function subscribeAutomations(onChange: () => void): () => void {
 
 function emitLocalChange() {
   cachedAutomations = null;
+  automationsFetchedAt = 0;
+  automationsCacheEpoch++;
   window.dispatchEvent(new Event(LOCAL_CHANGED));
 }
 

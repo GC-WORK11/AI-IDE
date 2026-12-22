@@ -11,7 +11,9 @@ const desktop = vi.hoisted(() => ({
   catalog: vi.fn(),
   usage: vi.fn(),
 }));
-vi.mock("@tauri-apps/api/core", () => ({ invoke: desktop.invoke }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: desktop.invoke,
+}));
 vi.mock("@tauri-apps/api/event", () => ({ listen: desktop.listen }));
 vi.mock("../model/mobileWorkspace", () => ({ mobileCatalog: desktop.catalog }));
 vi.mock("../model/mobileAccountUsage", () => ({
@@ -56,6 +58,10 @@ describe("new mobile session publication", () => {
     useMobileWorkspace({ sessions: [], command });
     return null;
   }
+  const renderProbe = async () => {
+    act(() => root.render(createElement(Probe)));
+    await act(async () => vi.advanceTimersByTimeAsync(5_000));
+  };
   beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
@@ -79,7 +85,7 @@ describe("new mobile session publication", () => {
 
   it("routes account usage reads and refreshes to the shared desktop usage cache", async () => {
     desktop.usage.mockResolvedValue({ accounts: {} });
-    act(() => root.render(createElement(Probe)));
+    await renderProbe();
     request({
       payload: {
         id: "usage",
@@ -103,7 +109,7 @@ describe("new mobile session publication", () => {
       if (method === "mobile_status") return { enabled: false };
       if (method === "mobile_publish") return published.promise;
     });
-    act(() => root.render(createElement(Probe)));
+    await renderProbe();
     send();
     await flush();
     expect(desktop.invoke).toHaveBeenCalledWith("mobile_publish", {
@@ -127,7 +133,7 @@ describe("new mobile session publication", () => {
       method === "mobile_status" ? { enabled: true } : undefined,
     );
     desktop.catalog.mockReturnValueOnce(older.promise);
-    act(() => root.render(createElement(Probe)));
+    await renderProbe();
     await flush();
     send();
     await flush();
@@ -157,7 +163,7 @@ describe("new mobile session publication", () => {
       if (method === "mobile_publish" && ++publications === 1)
         throw new Error("Publish failed");
     });
-    act(() => root.render(createElement(Probe)));
+    await renderProbe();
     send("first");
     await flush();
     expect(desktop.invoke).toHaveBeenCalledWith("mobile_reply", {

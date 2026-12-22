@@ -220,13 +220,18 @@ export function useMobileWorkspace(options: Options) {
       return next;
     };
     const publish = async () => {
+      let enabled = false;
       try {
         const status = await invoke<{ enabled: boolean }>("mobile_status");
-        if (status.enabled && !disposed) await publishCatalog();
+        enabled = status.enabled;
+        if (enabled && !disposed) await publishCatalog();
       } catch (error) {
         if (!disposed) console.error("Mobile workspace publish failed", error);
       }
-      if (!disposed) timer = setTimeout(() => void publish(), 3000);
+      // A paired phone needs fresh catalogs; an unpaired desktop only needs
+      // occasional discovery that pairing was enabled.
+      if (!disposed)
+        timer = setTimeout(() => void publish(), enabled ? 3_000 : 30_000);
     };
     const listening = listen<Request>(
       "monocode-mobile-request",
@@ -401,7 +406,7 @@ export function useMobileWorkspace(options: Options) {
         })();
       },
     );
-    void publish();
+    timer = setTimeout(() => void publish(), 5_000);
     return () => {
       disposed = true;
       clearTimeout(timer);

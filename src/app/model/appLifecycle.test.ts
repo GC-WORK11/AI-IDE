@@ -11,6 +11,7 @@ import {
   commitQuit,
   confirmReload,
   reportQuitPoll,
+  sessionIdsNeededBeforePaint,
   setQuitWorkspace,
 } from "./appLifecycle";
 import type { DockSide } from "../../features/projects/model/projectTerminal";
@@ -508,5 +509,56 @@ describe("remembering the terminal dock side across restarts", () => {
     const { handleQuitRequested } = await import("./appLifecycle");
     await handleQuitRequested();
     expect(await lastSavedDockSide()).toBe("left");
+  });
+});
+
+
+describe("active-only boot transcript restore", () => {
+  it("blocks first paint only on active pane and interrupted transcripts", () => {
+    const active = { ...newSession("cursor", "/alpha"), id: "active" };
+    const hidden = { ...newSession("cursor", "/alpha"), id: "hidden" };
+    const interrupted = { ...newSession("cursor", "/alpha"), id: "busy" };
+    const activeTab = { ...newTab(active.id), id: "tab-active" };
+    const hiddenTab = { ...newTab(hidden.id), id: "tab-hidden" };
+    const snapshot = collectWorkspaceSnapshot(
+      [activeTab, hiddenTab],
+      [active, hidden, interrupted],
+      activeTab.id,
+      "/alpha",
+      new Map(),
+    );
+
+    expect(
+      sessionIdsNeededBeforePaint(snapshot, [
+        { sessionId: interrupted.id, cwd: interrupted.cwd },
+      ]),
+    ).toEqual(new Set([active.id, interrupted.id]));
+  });
+
+  it("marks missing local transcripts deferred but not remote host transcripts", () => {
+    const local = { ...newSession("cursor", "/alpha"), id: "local" };
+    const remote = {
+      ...newSession("cursor", "remote://env/home/me/repo"),
+      id: "remote",
+    };
+    const localTab = { ...newTab(local.id), id: "tab-local" };
+    const remoteTab = { ...newTab(remote.id), id: "tab-remote" };
+    const snapshot = collectWorkspaceSnapshot(
+      [localTab, remoteTab],
+      [local, remote],
+      localTab.id,
+      "/alpha",
+      new Map(),
+    );
+
+    const restored = hydrateWorkspaceSnapshot(snapshot, new Map());
+    expect(
+      restored?.sessions.find((session) => session.id === local.id)
+        ?.transcriptDeferred,
+    ).toBe(true);
+    expect(
+      restored?.sessions.find((session) => session.id === remote.id)
+        ?.transcriptDeferred,
+    ).not.toBe(true);
   });
 });

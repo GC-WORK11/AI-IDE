@@ -28,6 +28,7 @@ import {
 import { ProviderSignInDialog } from "../../sessions/ui/ProviderSignInDialog";
 import {
   clearPendingRemoteCommand,
+  describeRemoteMachine,
   loadRemoteSession,
   OPEN_CONNECTIONS_EVENT,
   pendingRemoteCommand,
@@ -51,7 +52,6 @@ import {
 } from "../model/remoteModels";
 import {
   isRemoteProvider,
-  REMOTE_PROVIDERS,
   requireHostDescriptor,
   type CommandReceipt,
   type HostCommand,
@@ -95,10 +95,33 @@ const noop = () => {};
 const cachedSessionSnapshots = new Map<string, HostSession>();
 const cachedDescriptors = new Map<string, HostDescriptor>();
 const cachedCatalogs = new Map<string, HostModelCatalog>();
+const catalogsInFlight = new Map<string, Promise<HostModelCatalog>>();
 const snapshotKey = (machineId: string, sessionId: string) =>
   `${machineId}:${sessionId}`;
 const catalogKey = (machineId: string, projectId: string) =>
   JSON.stringify([machineId, projectId]);
+function loadHostCatalog(
+  machineId: string,
+  projectId: string,
+): Promise<HostModelCatalog> {
+  const key = catalogKey(machineId, projectId);
+  let pending = catalogsInFlight.get(key);
+  if (!pending) {
+    pending = remoteRequest<HostModelCatalog>(machineId, "models.list", {
+      projectId,
+    }).then((value) => {
+      cachedCatalogs.set(key, value);
+      return value;
+    });
+    catalogsInFlight.set(key, pending);
+    const cleanup = () => {
+      if (catalogsInFlight.get(key) === pending) catalogsInFlight.delete(key);
+    };
+    void pending.then(cleanup, cleanup);
+  }
+  return pending;
+}
+
 function rememberSessionSnapshot(key: string, snapshot: HostSession) {
   cachedSessionSnapshots.delete(key);
   cachedSessionSnapshots.set(key, snapshot);
@@ -242,6 +265,20 @@ function ConnectedRemoteSession({
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
   const [refresh, setRefresh] = useState(0);
+  const [wasActivated, setWasActivated] = useState(visible);
+  const activated = wasActivated || visible;
+  const visibleRef = useRef(visible);
+  const reactivationRef = useRef(false);
+  useEffect(() => {
+    visibleRef.current = visible;
+    if (!visible) return;
+    // First activation starts the poll below; later reactivations refresh
+    // immediately instead of showing a hidden-tab snapshot that is up to
+    // ten seconds old.
+    if (reactivationRef.current) setRefresh((value) => value + 1);
+    reactivationRef.current = true;
+    setWasActivated(true);
+  }, [visible]);
   const [catalog, setCatalog] = useState<HostModelCatalog | undefined>(() =>
     cachedCatalogs.get(catalogKey(machine.id, project.projectId)),
   );
@@ -312,7 +349,7 @@ function ConnectedRemoteSession({
   const executionCwd = hostSession?.cwd ?? selectedCwd;
   const { branches } = useProjectBranchesState(
     remotePath(machine.environmentId, executionCwd),
-    online && visible,
+    online && activated,
   );
   const activeSessionId = hostSession?.id ?? sessionId;
   const hasHostBlock = (commandId: string) =>
@@ -357,6 +394,7 @@ function ConnectedRemoteSession({
   }, [hostSession, unseenSend]);
 
   useEffect(() => {
+    if (!activated) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
     let failed = 0;
@@ -371,11 +409,7 @@ function ConnectedRemoteSession({
       try {
         if (!described) {
           const host = requireHostDescriptor(
-            await remoteRequest<HostDescriptor>(
-              machine.id,
-              "environment.describe",
-              { supportedProviders: REMOTE_PROVIDERS },
-            ),
+            await describeRemoteMachine(machine.id),
           );
           if (host.environmentId !== machine.environmentId)
             throw new Error(
@@ -420,13 +454,12 @@ function ConnectedRemoteSession({
             ? Math.min(10_000, 750 * 2 ** Math.min(failed, 4))
             : active
               ? 750
-              : visible
+              : visibleRef.current
                 ? 3_000
                 : 10_000,
         );
     };
-    if (visible) void poll();
-    else timer = setTimeout(() => void poll(), 5_000);
+    void poll();
     return () => {
       disposed = true;
       clearTimeout(timer);
@@ -437,19 +470,16 @@ function ConnectedRemoteSession({
     project.projectId,
     sessionId,
     refresh,
-    visible,
+    activated,
     onSnapshot,
   ]);
 
   useEffect(() => {
-    if (!descriptor || !visible) return;
+    if (!descriptor || !activated) return;
     let disposed = false;
-    void remoteRequest<HostModelCatalog>(machine.id, "models.list", {
-      projectId: project.projectId,
-    })
+    void loadHostCatalog(machine.id, project.projectId)
       .then((value) => {
         if (disposed) return;
-        cachedCatalogs.set(catalogKey(machine.id, project.projectId), value);
         setCatalog(value);
         setCatalogError("");
       })
@@ -464,7 +494,7 @@ function ConnectedRemoteSession({
     descriptor?.environmentId,
     project.projectId,
     catalogRefresh,
-    visible,
+    activated,
   ]);
 
   const providers = useMemo(

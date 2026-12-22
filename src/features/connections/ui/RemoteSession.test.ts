@@ -1074,3 +1074,44 @@ it("ignores a late create response after its tab has switched conversations", as
   expect(commands.map((command) => command.type)).toEqual(["create"]);
   expect(container.textContent).not.toContain("Pending first message");
 });
+
+it("does not poll sync, models, or branches for a hidden restored remote tab", async () => {
+  dispatch({
+    type: "create",
+    commandId: "existing-session",
+    projectId: "project",
+    harness: "codex",
+    model: gpt.id,
+    runtimeMode: "supervised",
+  });
+  rememberRemoteSession("shell", "host-session");
+  commands = [];
+  const session = shell();
+  const props = (visible: boolean) =>
+    ({
+      session,
+      visible,
+      focused: visible,
+      inSplit: false,
+      composerFocused: false,
+      recents: [],
+      onFocus: vi.fn(),
+      onClose: vi.fn(),
+    }) as unknown as SessionPaneProps;
+
+  await act(async () => root.render(createElement(SessionPane, props(false))));
+  await settle();
+  expect(
+    vi.mocked(invoke).mock.calls.filter(([command]) => command === "remote_request"),
+  ).toEqual([]);
+
+  await act(async () => root.render(createElement(SessionPane, props(true))));
+  await settle();
+  const methods = vi
+    .mocked(invoke)
+    .mock.calls.filter(([command]) => command === "remote_request")
+    .map(([, input]) => (input as { method: string }).method);
+  expect(methods).toContain("environment.describe");
+  expect(methods).toContain("sessions.sync");
+  expect(methods).toContain("models.list");
+});

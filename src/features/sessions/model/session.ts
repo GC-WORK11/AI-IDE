@@ -526,6 +526,8 @@ export type Session = {
    * In-memory; request ids do not survive restarts.
    */
   pendingQuestion?: UserQuestionPrompt;
+  /** Boot restored only metadata; the stored transcript is still loading. In-memory only. */
+  transcriptDeferred?: boolean;
 };
 
 export type PendingHarnessSwitch = {

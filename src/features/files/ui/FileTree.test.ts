@@ -15,6 +15,7 @@ import {
   EXPLORER_FILE_POINTER_DRAG_EVENT,
   type ExplorerFilePointerDragDetail,
 } from "../../../shared/lib/drag";
+import { invoke } from "@tauri-apps/api/core";
 import { FileTree } from "./FileTree";
 
 const { iconRender, directories, clipboardFiles, copied, dragDrop } =
@@ -475,6 +476,35 @@ describe("FileTree starts Explorer file drags", () => {
 
     window.removeEventListener(EXPLORER_FILE_POINTER_DRAG_EVENT, onDrag);
   });
+});
+
+
+
+it("does not refresh or reload a hidden explorer until it becomes active", async () => {
+  const hiddenCwd = `${cwd}/hidden-root`;
+  directories.set(hiddenCwd, [file("hidden.ts")]);
+  props = { cwd: hiddenCwd, active: false, onOpenFile: vi.fn() };
+  vi.mocked(invoke).mockClear();
+  await act(async () => render());
+  await act(async () => Promise.resolve());
+  expect(
+    vi.mocked(invoke).mock.calls.some(
+      ([command, args]) =>
+        command === "list_dir" &&
+        (args as { path?: string }).path === hiddenCwd,
+    ),
+  ).toBe(false);
+
+  props = { ...props, active: true };
+  await act(async () => render(1));
+  await act(async () => Promise.resolve());
+  expect(
+    vi.mocked(invoke).mock.calls.some(
+      ([command, args]) =>
+        command === "list_dir" &&
+        (args as { path?: string }).path === hiddenCwd,
+    ),
+  ).toBe(true);
 });
 
 describe("FileTree keyboard navigation", () => {

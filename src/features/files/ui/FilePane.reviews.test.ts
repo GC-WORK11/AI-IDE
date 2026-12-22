@@ -177,3 +177,24 @@ it("keeps different commit tabs as separate review instances", async () => {
   expect(a.textContent).toBe("closed");
   expect(lifecycle.mounts.get("commit:a")).toBe(1);
 });
+
+it("defers a never-visible file body until its first activation", async () => {
+  const review = newChangesTab("/repo");
+  const editor = newFileTab("/repo/editor.ts", "/repo");
+  props.pane = {
+    ...props.pane,
+    files: [review, editor],
+    activeFileId: review.id,
+  };
+  await render();
+  expect(host.querySelector('[data-review="working"]')).not.toBeNull();
+  expect(host.querySelector("[data-editor]")).toBeNull();
+
+  props = { ...props, pane: { ...props.pane, activeFileId: editor.id } };
+  await render();
+  expect(host.querySelector("[data-editor]")).not.toBeNull();
+
+  props = { ...props, pane: { ...props.pane, activeFileId: review.id } };
+  await render();
+  expect(host.querySelector("[data-editor]")).not.toBeNull();
+});

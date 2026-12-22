@@ -1784,6 +1784,7 @@ export function Composer({
             <BranchPicker
               cwd={executionCwd}
               branch={branch}
+              activePane={enabled}
               enabled={enabled && !busy}
               onChange={onBranchChange}
               onClose={() => ref.current?.focus()}
@@ -1811,6 +1812,7 @@ export function Composer({
           <BranchPicker
             cwd={executionCwd}
             branch={branch}
+            activePane={enabled}
             enabled={enabled && !busy}
             onChange={onBranchChange}
             onClose={() => ref.current?.focus()}

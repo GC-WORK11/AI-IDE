@@ -16,7 +16,11 @@ import {
   clearPendingInboxSelfActivity,
   recordInboxSelfActivity,
 } from "../model/inboxSelfActivity";
-import { useInboxActivity, type InboxActivity } from "./useInboxUnseen";
+import {
+  INBOX_INITIAL_PULL_DELAY_MS,
+  useInboxActivity,
+  type InboxActivity,
+} from "./useInboxUnseen";
 
 const { githubWorkItem, listInboxItems, playCue } = vi.hoisted(() => ({
   githubWorkItem: vi.fn(),
@@ -82,9 +86,13 @@ async function mount(rows = sessions, scopeProject?: string) {
   await act(async () => {
     root.render(createElement(Harness, { rows, scopeProject }));
   });
+  await act(async () =>
+    vi.advanceTimersByTimeAsync(INBOX_INITIAL_PULL_DELAY_MS),
+  );
 }
 
 beforeEach(() => {
+  vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   localStorage.clear();
   listInboxItems.mockReset();
@@ -266,7 +274,7 @@ describe("Inbox activity polling", () => {
     await mount(history);
     await act(async () => vi.advanceTimersByTimeAsync(60 * 60_000));
 
-    expect(listInboxItems).toHaveBeenCalledTimes(31);
+    expect(listInboxItems).toHaveBeenCalledTimes(30);
     expect(githubWorkItem).not.toHaveBeenCalled();
   });
 
@@ -274,9 +282,9 @@ describe("Inbox activity polling", () => {
     vi.useFakeTimers();
     listInboxItems.mockResolvedValue({ items: [remote], errors: {} });
     await mount();
-    await act(async () => vi.advanceTimersByTimeAsync(119_999));
-    expect(listInboxItems).toHaveBeenCalledTimes(1);
-    await act(async () => vi.advanceTimersByTimeAsync(1));
+    // The deferred first pull lands at 3s; the next 30s poll tick that is at
+    // least two minutes later is 150s.
+    await act(async () => vi.advanceTimersByTimeAsync(147_000));
     expect(listInboxItems).toHaveBeenCalledTimes(2);
 
     Object.defineProperty(document, "hidden", {

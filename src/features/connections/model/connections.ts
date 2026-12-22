@@ -2,7 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import {
   applySessionSync,
+  REMOTE_PROVIDERS,
   type HostCommand,
+  type HostDescriptor,
   type HostSession,
   type HostSessionSummary,
   type RemoteMachine,
@@ -314,6 +316,25 @@ export function reportRemoteMachineStatus(machineId: string, online: boolean) {
   window.dispatchEvent(new Event(STATUS));
 }
 
+const describeInFlight = new Map<string, Promise<HostDescriptor>>();
+
+/** One connectivity/descriptor probe per machine; callers both need the full provider list. */
+export function describeRemoteMachine(machineId: string): Promise<HostDescriptor> {
+  let pending = describeInFlight.get(machineId);
+  if (!pending) {
+    pending = remoteRequest<HostDescriptor>(machineId, "environment.describe", {
+      supportedProviders: REMOTE_PROVIDERS,
+    });
+    describeInFlight.set(machineId, pending);
+    const cleanup = () => {
+      if (describeInFlight.get(machineId) === pending)
+        describeInFlight.delete(machineId);
+    };
+    void pending.then(cleanup, cleanup);
+  }
+  return pending;
+}
+
 function watchMachineStatus(machineId: string): () => void {
   const existing = statusWatchers.get(machineId);
   if (existing) {
@@ -325,7 +346,7 @@ function watchMachineStatus(machineId: string): () => void {
     let failures = 0;
     const poll = async () => {
       try {
-        await remoteRequest(machineId, "environment.describe");
+        await describeRemoteMachine(machineId);
         failures = 0;
         reportRemoteMachineStatus(machineId, true);
       } catch {
@@ -349,12 +370,15 @@ function watchMachineStatus(machineId: string): () => void {
 }
 
 /** Whether a machine is reachable; undefined until the first check returns. */
-export function useRemoteMachineOnline(machineId?: string): boolean | undefined {
+export function useRemoteMachineOnline(
+  machineId?: string,
+  enabled = true,
+): boolean | undefined {
   const [online, setOnline] = useState(() =>
     machineId ? machineOnline.get(machineId) : undefined,
   );
   useEffect(() => {
-    if (!machineId) {
+    if (!machineId || !enabled) {
       setOnline(undefined);
       return;
     }
@@ -366,7 +390,7 @@ export function useRemoteMachineOnline(machineId?: string): boolean | undefined 
       window.removeEventListener(STATUS, update);
       unwatch();
     };
-  }, [machineId]);
+  }, [machineId, enabled]);
   return online;
 }
 

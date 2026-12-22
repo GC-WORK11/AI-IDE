@@ -408,6 +408,10 @@ const LocalSessionPane = memo(function LocalSessionPane({
   );
   const title = sessionDisplayTitle(session.title, session.harness);
   const isEmpty = session.blocks.length === 0;
+  const transcriptLoading =
+    remoteSessionLoading || session.transcriptDeferred === true;
+  const transcriptEverVisible = useRef(visible);
+  if (visible) transcriptEverVisible.current = true;
   const editedPaths = useMemo(
     () => (session.busy ? undefined : sessionEditPaths(session.blocks)),
     [session.blocks, session.busy],
@@ -665,14 +669,16 @@ const LocalSessionPane = memo(function LocalSessionPane({
   const showDeckProjectPicker = isEmpty && !looksLikeProject(session.cwd);
   // The agent's input always sits at the bottom, like a chat.
   const dockComposer =
-    remoteSessionLoading ||
+    transcriptLoading ||
     (!draftBlock && (!isEmpty || inSplit || !!session.inboxAsk || !!agent));
   const composerDockMotion = useComposerDockMotion(dockComposer);
   const draftRef = useRef<string | undefined>(getComposerDraft(session.id));
   const composer = (
     <Composer
       key={session.id}
-      disabled={workspaceSwitchingSessionId === session.id}
+      disabled={
+        workspaceSwitchingSessionId === session.id || session.transcriptDeferred
+      }
       remoteSession={remoteSession}
       remoteFeatures={remoteFeatures}
       allowedModelHarnesses={allowedModelHarnesses}
@@ -934,7 +940,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
                 }
               />
             ) : null}
-            {remoteSessionLoading ? null : isEmpty ? (
+            {transcriptLoading ? null : isEmpty ? (
               agent ? (
                 <div className="scrollbar-none h-full min-h-0 overflow-y-auto">
                   <MonoHeader agent={agent} greeting />
@@ -961,7 +967,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
                   }
                 />
               )
-            ) : (
+            ) : transcriptEverVisible.current ? (
               <>
                 <PooledTranscript
                   pool={transcriptPool}
@@ -1162,7 +1168,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
                   }}
                 />
               </>
-            )}
+            ) : null}
           </div>
           {dockComposer ? (
             <div

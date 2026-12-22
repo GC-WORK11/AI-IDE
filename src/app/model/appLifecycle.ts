@@ -40,6 +40,7 @@ import {
   collectWorkspaceSnapshot,
   hydrateWorkspaceSnapshot,
   parseWorkspaceSnapshot,
+  type WorkspaceSnapshot,
 } from "../../features/workspace/model/workspaceSnapshot";
 import { loadWindowTransfer } from "./windowTransferBootstrap";
 import type { WindowTransferPayload } from "./windowTransfer";
@@ -253,6 +254,21 @@ export function loadBootWorkspace(): Promise<BootWorkspace> {
   return bootPromise;
 }
 
+/** Transcript reads allowed to block first paint: visible panes plus interrupted turns. */
+export function sessionIdsNeededBeforePaint(
+  snapshot: WorkspaceSnapshot | null,
+  refs: readonly { sessionId: string }[],
+): Set<string> {
+  const immediate = new Set(refs.map((ref) => ref.sessionId));
+  const activeTab =
+    snapshot?.tabs.find((tab) => tab.id === snapshot.activeTabId) ??
+    snapshot?.tabs[0];
+  if (activeTab) {
+    for (const id of leafIds(activeTab.layout)) immediate.add(id);
+  }
+  return immediate;
+}
+
 async function listProjectHistory(
   cwd: string | null | undefined,
 ): Promise<{ cwd: string; rows: SessionSummary[] } | null> {
@@ -284,28 +300,26 @@ async function loadResumedWorkspaceOnce(): Promise<ResumedWorkspace | null> {
   const snapshot = parseWorkspaceSnapshot(snapshotRaw);
 
   const ids = new Set<string>();
-  const bootIds = new Set<string>();
   if (snapshot) {
     for (const stub of snapshot.sessions) ids.add(stub.id);
     for (const tab of snapshot.tabs) {
       for (const id of leafIds(tab.layout)) ids.add(id);
     }
-    const active =
-      snapshot.tabs.find((tab) => tab.id === snapshot.activeTabId) ??
-      snapshot.tabs[0];
-    if (active) for (const id of leafIds(active.layout)) bootIds.add(id);
   }
-  for (const ref of refs) {
-    ids.add(ref.sessionId);
-    bootIds.add(ref.sessionId);
-  }
+  for (const ref of refs) ids.add(ref.sessionId);
+
+  // Only the visible workspace and interrupted turns belong before first paint.
+  // Other restored tabs hydrate from their snapshot stubs and load underneath.
+  const immediate = sessionIdsNeededBeforePaint(snapshot, refs);
 
   const loaded = new Map<string, Session>();
   await Promise.all(
-    [...bootIds].map(async (id) => {
-      const record = await getSession(id).catch(() => null);
-      if (record) loaded.set(id, record);
-    }),
+    [...ids]
+      .filter((id) => immediate.has(id))
+      .map(async (id) => {
+        const record = await getSession(id).catch(() => null);
+        if (record) loaded.set(id, record);
+      }),
   );
 
   let workspace = snapshot
@@ -342,6 +356,7 @@ async function loadResumedWorkspaceOnce(): Promise<ResumedWorkspace | null> {
 export function bindResumedSessions(sessions: Session[]): void {
   for (const session of sessions) {
     if (
+      session.transcriptDeferred ||
       session.worktreeRemoved ||
       !session.providerSessionId ||
       !isLiveHarness(session.harness)

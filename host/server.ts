@@ -135,6 +135,7 @@ export function createHostServer(
   engine: HostEngine,
   providers: RemoteProvider[],
   lifecycle?: (request: IncomingMessage, response: ServerResponse) => void,
+  providersReady?: Promise<unknown>,
 ) {
   const catalogs = new Map<
     string,
@@ -146,6 +147,7 @@ export function createHostServer(
     (projectId, action) => engine.withIdleProject(projectId, action),
   );
   const models = async (projectId?: unknown) => {
+    await providersReady;
     const cwd =
       typeof projectId === "string"
         ? engine.store.project(projectId).cwd
@@ -254,6 +256,7 @@ export function createHostServer(
         let result: unknown;
         switch (input.method) {
           case "environment.describe":
+            await providersReady;
             result = {
               protocolVersion: HOST_PROTOCOL_VERSION,
               environmentId: engine.store.environmentId,

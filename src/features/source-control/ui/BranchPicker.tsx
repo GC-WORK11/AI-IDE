@@ -26,6 +26,8 @@ import { SwitchBranchDialog } from "./SwitchBranchDialog";
 type Props = {
   cwd: string;
   branch?: string;
+  /** Whether the surrounding pane is visible enough to need branch freshness. */
+  activePane?: boolean;
   enabled?: boolean;
   worktree?: boolean;
   initialOpen?: boolean;
@@ -52,6 +54,7 @@ const MENU_MAX_HEIGHT = 280;
 export function BranchPicker({
   cwd,
   branch,
+  activePane = true,
   enabled = true,
   worktree = false,
   initialOpen = false,
@@ -87,7 +90,7 @@ export function BranchPicker({
 
   const inProject = Boolean(cwd) && cwd !== "~";
   const { branches: projectBranches, settled: branchesSettled } =
-    useProjectBranchesState(cwd, inProject);
+    useProjectBranchesState(cwd, activePane && inProject);
 
   const current = branch || projectBranches?.current || null;
   const detached = !branch && !!projectBranches?.detached;

@@ -23,7 +23,10 @@ import {
   type DockSide,
   type ProjectTerminalDock,
 } from "../../projects/model/projectTerminal";
-import { normalizeProjectPath } from "../../projects/model/recents";
+import {
+  isRemoteProjectPath,
+  normalizeProjectPath,
+} from "../../projects/model/recents";
 import { pathKey } from "../../../shared/lib/paths";
 import { parseRemotePath, remotePath } from "../../connections/model/remoteProjects";
 import {
@@ -287,6 +290,9 @@ export function hydrateWorkspaceSnapshot(
     const stub = stubs.get(id);
     const base = record ?? (stub ? sessionFromStub(stub) : null);
     if (!base || base.inboxAsk) return null;
+    if (!record && stub && !isRemoteProjectPath(stub.cwd)) {
+      base.transcriptDeferred = true;
+    }
     const next = interruptedIds.has(id)
       ? markTurnInterrupted(base)
       : { ...base, busy: false };

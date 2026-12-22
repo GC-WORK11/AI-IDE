@@ -118,11 +118,15 @@ export function HarnessUpdateNotice({
 
   useEffect(() => {
     let cancelled = false;
-    void checkForHarnessUpdates().then((next) => {
-      if (!cancelled) setUpdates(next);
-    });
+    // Update checks are useful but never part of the first workspace paint.
+    const timer = window.setTimeout(() => {
+      void checkForHarnessUpdates().then((next) => {
+        if (!cancelled) setUpdates(next);
+      });
+    }, 5_000);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, []);
 

@@ -2504,6 +2504,7 @@ function SidebarComponent({
             <FileTree
               key={explorer.current.cwd}
               cwd={explorer.current.cwd}
+              active={panesOpen && paneTab === "files"}
               compactHeader={inset}
               rootLabel={explorer.current.rootLabel}
               onOpenFile={onOpenFile}

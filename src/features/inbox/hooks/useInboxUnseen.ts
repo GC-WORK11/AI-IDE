@@ -65,6 +65,7 @@ import {
   subscribeInboxSelfActivity,
 } from "../model/inboxSelfActivity";
 
+export const INBOX_INITIAL_PULL_DELAY_MS = 3_000;
 const POLL_MS = 2 * 60_000;
 const HIDDEN_POLL_MS = 5 * 60_000;
 const POLL_TICK_MS = 30_000;
@@ -126,6 +127,7 @@ export function useInboxActivity(
   const scopeRef = useRef(scopeProject);
   scopeRef.current = scopeProject;
   const lastPulledAt = useRef<number | null>(null);
+  const initialPullAt = useRef<number | null>(null);
 
   const applyUnseen = useCallback(() => {
     const preferences = loadNotificationPreferences();
@@ -303,10 +305,17 @@ export function useInboxActivity(
       }
     };
 
-    const initialTimer = import.meta.env.MODE === "web"
-      ? window.setTimeout(() => void pull(false), 2500)
-      : undefined;
-    if (initialTimer === undefined) void pull(false);
+    if (initialPullAt.current == null) {
+      initialPullAt.current = Date.now() + INBOX_INITIAL_PULL_DELAY_MS;
+    }
+    const initialPull =
+      initialPullAt.current >= 0
+        ? window.setTimeout(() => {
+            initialPullAt.current = -1;
+            void pull(false);
+          }, Math.max(0, initialPullAt.current - Date.now()))
+        : undefined;
+    if (initialPull == null) void pull(false);
     const stopSelfActivity = subscribeInboxSelfActivity(() => void pull(true));
     // Automation triggers still run in the tray, at a slower cadence. Resume
     // events share the cadence so frequent focus changes cannot flood GitHub.
@@ -329,7 +338,7 @@ export function useInboxActivity(
     window.addEventListener(JIRA_CHANGE_EVENT, onJiraChange);
     return () => {
       cancelled = true;
-      if (initialTimer !== undefined) window.clearTimeout(initialTimer);
+      if (initialPull != null) window.clearTimeout(initialPull);
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener(JIRA_CHANGE_EVENT, onJiraChange);

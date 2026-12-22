@@ -120,8 +120,7 @@ function FilePaneComponent({
   onPaneDragStart,
   onTerminalMetaChange,
 }: Props) {
-  const everVisible = useRef(visible);
-  if (visible) everVisible.current = true;
+  const everVisibleFiles = useRef(new Set<string>());
   const diffViewer = useSyncExternalStore(
     subscribeDiffViewer,
     loadDiffViewer,
@@ -147,10 +146,12 @@ function FilePaneComponent({
         />
       ) : null}
       <div data-pane-body="" className="relative min-h-0 flex-1">
-        {(deferBody || !everVisible.current ? [] : pane.files).map((file) => {
+        {(deferBody ? [] : pane.files).map((file) => {
           // Keep review state alive just like an editor; visibility suspends
           // its rendering and background work until the tab is active again.
           const active = visible && file.id === pane.activeFileId;
+          if (active) everVisibleFiles.current.add(file.id);
+          if (!everVisibleFiles.current.has(file.id)) return null;
           const unifiedReview =
             isChangesTab(file) ||
             (diffViewer === "unified" && isReviewTab(file));

@@ -144,16 +144,19 @@ async function embeddedHost(dataDir: string): Promise<EmbeddedHost> {
   configureChildBackend(backend);
   const releaseBridge = await acquireHarnessBridge();
   const available: RemoteProvider[] = [];
-  for (const provider of REMOTE_PROVIDERS) {
-    try {
-      await backend.resolve(provider);
-      available.push(provider);
-    } catch {
-      // The descriptor reports only providers that are installed and resolvable.
-    }
-  }
   const engine = new HostEngine(store, hostProviders);
-  const server = createHostServer(engine, available);
+  const scanProviders = (async () => {
+    for (const provider of REMOTE_PROVIDERS) {
+      try {
+        await backend.resolve(provider);
+        available.push(provider);
+      } catch {
+        // The descriptor reports only providers that are installed and resolvable.
+      }
+    }
+  })();
+  scanProviders.catch(() => undefined);
+  const server = createHostServer(engine, available, undefined, scanProviders);
   await new Promise<void>((resolvePromise, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", resolvePromise);
@@ -163,6 +166,7 @@ async function embeddedHost(dataDir: string): Promise<EmbeddedHost> {
   const close = async () => {
     server.close();
     server.closeAllConnections();
+    await scanProviders.catch(() => undefined);
     await engine.close();
     await backend.close();
     releaseBridge();
