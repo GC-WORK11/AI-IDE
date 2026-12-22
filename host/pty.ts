@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import helperSource from "./pty-helper.py?raw";
 
 /** Browser-mode terminal backend: real pseudo-terminals through a small
@@ -73,6 +73,13 @@ export class PtyManager {
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const path = join(dir, "pty-helper.py");
     await writeFile(path, helperSource, { mode: 0o700 });
+    process.once("exit", () => {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        /* the tmp janitor reaps it either way */
+      }
+    });
     this.helperPath = path;
     return path;
   }

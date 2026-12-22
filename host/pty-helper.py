@@ -64,11 +64,35 @@ def main() -> int:
             return True
         return False
 
-    def terminate(*_args) -> None:
+    terminating = [False]
+
+    def escalate(*_args) -> None:
+        # The shell ignored SIGHUP: kill its whole session group. When the
+        # session leader dies the kernel also SIGHUPs the foreground job.
         try:
-            os.kill(pid, signal.SIGHUP)
+            os.killpg(pid, signal.SIGKILL)
         except OSError:
-            pass
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        os._exit(1)
+
+    def terminate(*_args) -> None:
+        if terminating[0]:
+            return
+        terminating[0] = True
+        # forkpty makes the shell a session leader, so its process group id
+        # is its pid and group delivery reaches the jobs it started too.
+        try:
+            os.killpg(pid, signal.SIGHUP)
+        except OSError:
+            try:
+                os.kill(pid, signal.SIGHUP)
+            except OSError:
+                pass
+        signal.signal(signal.SIGALRM, escalate)
+        signal.alarm(1)
 
     signal.signal(signal.SIGTERM, terminate)
     signal.signal(signal.SIGINT, terminate)
