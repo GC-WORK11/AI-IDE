@@ -263,95 +263,50 @@ async function directList(token: string, args: string[]): Promise<string> {
 }
 
 async function statusCheckRollup(token: string, repo: string, sha: string): Promise<unknown[]> {
-  let graphQLError: unknown;
-  if (/^[0-9a-f]{40}$/i.test(sha)) {
-    try {
-      const [owner, name] = splitRepo(repo);
-      const nodes: any[] = [];
-      let after: string | null = null;
-      for (let page = 0; page < 10; page++) {
-        const result = JSON.parse(await graphql(
-          token,
-          `query($owner:String!,$name:String!,$oid:GitObjectID!,$after:String){
-            repository(owner:$owner,name:$name){
-              object(oid:$oid){
-                ... on Commit {
-                  statusCheckRollup {
-                    contexts(first:100,after:$after) {
-                      nodes {
-                        __typename
-                        ... on StatusContext { context state targetUrl createdAt }
-                        ... on CheckRun {
-                          name
-                          checkSuite { workflowRun { workflow { name } } }
-                          status conclusion startedAt completedAt detailsUrl
-                        }
-                      }
-                      pageInfo { hasNextPage endCursor }
+  if (!/^[0-9a-f]{40}$/i.test(sha)) return [];
+  const [owner, name] = splitRepo(repo);
+  const nodes: any[] = [];
+  let after: string | null = null;
+  for (let page = 0; page < 10; page++) {
+    const result = JSON.parse(await graphql(
+      token,
+      `query($owner:String!,$name:String!,$oid:GitObjectID!,$after:String){
+        repository(owner:$owner,name:$name){
+          object(oid:$oid){
+            ... on Commit {
+              statusCheckRollup {
+                contexts(first:100,after:$after) {
+                  nodes {
+                    __typename
+                    ... on StatusContext { context state targetUrl createdAt }
+                    ... on CheckRun {
+                      name
+                      checkSuite { workflowRun { workflow { name } } }
+                      status conclusion startedAt completedAt detailsUrl
                     }
                   }
+                  pageInfo { hasNextPage endCursor }
                 }
               }
             }
-          }`,
-          { owner, name, oid: sha, after },
-        )) as any;
-        const contexts = result.data?.repository?.object?.statusCheckRollup?.contexts;
-        if (!Array.isArray(contexts?.nodes)) throw new Error("GitHub did not return status checks");
-        nodes.push(...contexts.nodes);
-        if (!contexts.pageInfo?.hasNextPage) break;
-        after = contexts.pageInfo.endCursor ?? null;
-        if (!after) break;
-      }
-      return nodes.map((check) => ({
-        ...check,
-        workflowName: check?.checkSuite?.workflowRun?.workflow?.name ?? "",
-      }));
-    } catch (error) {
-      graphQLError = error;
-    }
+          }
+        }
+      }`,
+      { owner, name, oid: sha, after },
+    )) as any;
+    const rollup = result.data?.repository?.object?.statusCheckRollup;
+    if (rollup === null || rollup === undefined) return [];
+    const contexts = rollup.contexts;
+    if (!Array.isArray(contexts?.nodes)) throw new Error("GitHub did not return status checks");
+    nodes.push(...contexts.nodes);
+    if (!contexts.pageInfo?.hasNextPage) break;
+    after = contexts.pageInfo.endCursor ?? null;
+    if (!after) break;
   }
-  const checks: unknown[] = [];
-  const restErrors: unknown[] = [];
-  try {
-    const runRows: any[] = [];
-    for (let page = 1; page <= 10; page++) {
-      const runs = JSON.parse(await api(
-        token,
-        `${repoPath(repo)}/commits/${sha}/check-runs?per_page=100&page=${page}`,
-      )) as { check_runs?: any[] };
-      const batch = runs.check_runs ?? [];
-      runRows.push(...batch);
-      if (batch.length < 100) break;
-    }
-    checks.push(...runRows.map((check) => ({
-      __typename: "CheckRun",
-      name: check.name ?? "",
-      workflowName: "",
-      status: upper(check.status),
-      conclusion: upper(check.conclusion),
-      detailsUrl: check.details_url ?? "",
-      startedAt: check.started_at ?? null,
-      completedAt: check.completed_at ?? null,
-    })));
-  } catch (error) {
-    restErrors.push(error);
-  }
-  try {
-    const statuses = await restRows(token, `${repoPath(repo)}/commits/${sha}/statuses`, 1000);
-    checks.push(...statuses.map((check) => ({
-      __typename: "StatusContext",
-      context: check.context ?? "",
-      state: upper(check.state),
-      targetUrl: check.target_url ?? "",
-      createdAt: check.created_at ?? null,
-    })));
-  } catch (error) {
-    restErrors.push(error);
-  }
-  if (restErrors.length) throw restErrors[0];
-  if (!checks.length && graphQLError && !/^[0-9a-f]{40}$/i.test(sha)) throw graphQLError;
-  return checks;
+  return nodes.map((check) => ({
+    ...check,
+    workflowName: check?.checkSuite?.workflowRun?.workflow?.name ?? "",
+  }));
 }
 
 async function directView(token: string, cwd: string, args: string[]): Promise<string | undefined> {
@@ -400,17 +355,13 @@ async function directView(token: string, cwd: string, args: string[]): Promise<s
     }));
   }
   if (pull && fields.includes("reviewDecision")) {
-    try {
-      const [owner, name] = splitRepo(repo);
-      const result = JSON.parse(await graphql(
-        token,
-        "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewDecision}}}",
-        { owner, name, number: Number(number) },
-      )) as any;
-      mapped.reviewDecision = result.data?.repository?.pullRequest?.reviewDecision ?? "";
-    } catch {
-      mapped.reviewDecision = "";
-    }
+    const [owner, name] = splitRepo(repo);
+    const result = JSON.parse(await graphql(
+      token,
+      "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewDecision}}}",
+      { owner, name, number: Number(number) },
+    )) as any;
+    mapped.reviewDecision = result.data?.repository?.pullRequest?.reviewDecision ?? "";
   }
   if (pull && fields.includes("statusCheckRollup"))
     mapped.statusCheckRollup = await statusCheckRollup(token, repo, String(mapped.headRefOid ?? ""));
