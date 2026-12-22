@@ -209,6 +209,45 @@ async function directList(token: string, args: string[]): Promise<string> {
 }
 
 async function statusCheckRollup(token: string, repo: string, sha: string): Promise<unknown[]> {
+  if (/^[0-9a-f]{40}$/i.test(sha)) {
+    try {
+      const [owner, name] = splitRepo(repo);
+      const result = JSON.parse(await graphql(
+        token,
+        `query($owner:String!,$name:String!,$oid:GitObjectID!){
+          repository(owner:$owner,name:$name){
+            object(oid:$oid){
+              ... on Commit {
+                statusCheckRollup {
+                  contexts(first:100) {
+                    nodes {
+                      __typename
+                      ... on StatusContext { context state targetUrl createdAt }
+                      ... on CheckRun {
+                        name
+                        checkSuite { workflowRun { workflow { name } } }
+                        status conclusion startedAt completedAt detailsUrl
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }`,
+        { owner, name, oid: sha },
+      )) as any;
+      const nodes = result.data?.repository?.object?.statusCheckRollup?.contexts?.nodes;
+      if (Array.isArray(nodes)) {
+        return nodes.map((check) => ({
+          ...check,
+          workflowName: check?.checkSuite?.workflowRun?.workflow?.name ?? "",
+        }));
+      }
+    } catch {
+      // REST below covers tokens or enterprise instances without this GraphQL shape.
+    }
+  }
   const checks: unknown[] = [];
   try {
     const runs = JSON.parse(await api(token, `${repoPath(repo)}/commits/${sha}/check-runs?per_page=100`)) as { check_runs?: any[] };

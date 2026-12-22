@@ -3,7 +3,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { githubGhEnv, githubGitEnv, githubPrAction, githubPrDiff, githubStatus, githubWorkItemComment, gh as githubGh, githubWorkItemThread, githubWorkItems, withGithubToken } from "./github";
+import { githubGhEnv, githubGitEnv, githubPrAction, githubPrChecks, githubPrDiff, githubStatus, githubWorkItemComment, gh as githubGh, githubWorkItemThread, githubWorkItems, withGithubToken } from "./github";
 
 const token = "gho_test_token_12345678901234567890";
 let directory: string;
@@ -263,4 +263,54 @@ it("fills pull request metadata from commits through the direct GitHub API", asy
     base: "main",
     head: "feature",
   });
+});
+
+it("flattens direct GraphQL check workflow names into the gh status shape", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const headers = new Headers(init?.headers);
+    if (url.endsWith("/pulls/7") && !headers.get("accept")?.includes("diff")) {
+      return new Response(JSON.stringify({
+        number: 7,
+        title: "Pull",
+        state: "open",
+        html_url: "https://github.com/owner/repo/pull/7",
+        head: { sha: "0123456789012345678901234567890123456789" },
+      }), { status: 200 });
+    }
+    if (url.endsWith("/graphql")) {
+      return new Response(JSON.stringify({
+        data: {
+          repository: {
+            object: {
+              statusCheckRollup: {
+                contexts: {
+                  nodes: [{
+                    __typename: "CheckRun",
+                    name: "test",
+                    checkSuite: { workflowRun: { workflow: { name: "CI" } } },
+                    status: "COMPLETED",
+                    conclusion: "SUCCESS",
+                    startedAt: "2026-01-01",
+                    completedAt: "2026-01-02",
+                    detailsUrl: "https://details",
+                  }],
+                },
+              },
+            },
+          },
+        },
+      }), { status: 200 });
+    }
+    return new Response("not found", { status: 404, statusText: "Not Found" });
+  }));
+  const checks = await withGithubToken(token, () => githubPrChecks(".", "owner/repo", 7)) as any;
+  expect(checks.checks).toEqual([{
+    name: "test",
+    workflow: "CI",
+    state: "pass",
+    url: "https://details",
+    startedAt: "2026-01-01",
+    completedAt: "2026-01-02",
+  }]);
 });
