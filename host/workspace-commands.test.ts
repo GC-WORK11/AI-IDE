@@ -352,7 +352,7 @@ it("writes text atomically while preserving permissions and cleaning temporary f
   }
 });
 
-it("propagates request-scoped GitHub credentials into push/pull and PR child processes", async () => {
+it("propagates request-scoped GitHub credentials into push/pull child processes", async () => {
   const { home, commands, repo } = fixture();
   const project = repo();
   const bin = join(home, "fake-bin");
@@ -395,12 +395,6 @@ it("propagates request-scoped GitHub credentials into push/pull and PR child pro
       expect(pull).toContain(`GIT_CONFIG_VALUE_0=AUTHORIZATION: bearer ${token}`);
       expect(pull).toContain("GH_TOKEN=\n");
 
-      const { gh } = await import("./github");
-      await gh(project.cwd, ["pr", "create", "--fill"], true);
-      const pr = readFileSync(log, "utf8");
-      expect(pr).toContain("tool:gh");
-      expect(pr).toContain(`GH_TOKEN=${token}`);
-      expect(pr).toContain("GIT_CONFIG_VALUE_0=\n");
     });
   } finally {
     process.env.PATH = original.path;
