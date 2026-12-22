@@ -445,6 +445,7 @@ function githubCredentialTransportAllowed(machine: StoredMachine): boolean {
 }
 
 const githubRequestAuthCapabilities = new Map<string, boolean>();
+const githubRequestAuthCapabilityProbes = new Map<string, Promise<boolean>>();
 
 async function supportsGithubRequestAuth(
   connections: WebConnections,
@@ -453,14 +454,22 @@ async function supportsGithubRequestAuth(
   if (machine.id === "local") return true;
   const cached = githubRequestAuthCapabilities.get(machine.id);
   if (cached !== undefined) return cached;
-  const descriptor = await connections.request<{ capabilities?: unknown }>(
-    machine.id,
-    "environment.describe",
-    {},
-  );
-  const supported = Array.isArray(descriptor.capabilities) && descriptor.capabilities.includes("github.requestAuth");
-  if (supported) githubRequestAuthCapabilities.set(machine.id, true);
-  return supported;
+  const existing = githubRequestAuthCapabilityProbes.get(machine.id);
+  if (existing) return existing;
+  const probe = (async () => {
+    const descriptor = await connections.request<{ capabilities?: unknown }>(
+      machine.id,
+      "environment.describe",
+      {},
+    );
+    const supported = Array.isArray(descriptor.capabilities) && descriptor.capabilities.includes("github.requestAuth");
+    if (supported) githubRequestAuthCapabilities.set(machine.id, true);
+    return supported;
+  })().finally(() => {
+    githubRequestAuthCapabilityProbes.delete(machine.id);
+  });
+  githubRequestAuthCapabilityProbes.set(machine.id, probe);
+  return probe;
 }
 
 function loopbackSocketAddress(address: string | undefined): boolean {
@@ -592,6 +601,7 @@ function githubCredentialCommand(command: unknown): boolean {
     typeof command === "string" &&
     (command.startsWith("git_github_") ||
       command.startsWith("github_monocode_") ||
+      command === "github_star_monocode" ||
       ["clone_repo", "git_push", "git_pull", "git_sync", "git_pr_status", "git_pr_create"].includes(command))
   );
 }
@@ -820,6 +830,7 @@ export async function startWebServer(options: {
       case "remote_disconnect": {
         const machineId = String(args.machineId ?? "");
         if (machineId === "local") throw new Error("The embedded AI-IDE machine cannot be disconnected.");
+        githubRequestAuthCapabilities.delete(machineId);
         return connections.disconnect(machineId);
       }
       case "remote_request": {
@@ -860,8 +871,11 @@ export async function startWebServer(options: {
           String(args.name ?? ""),
           typeof args.port === "number" ? args.port : null,
         );
-      case "remote_ssh_reconnect":
-        return connections.reconnectSsh(String(args.machineId ?? ""), args.upgrade === true);
+      case "remote_ssh_reconnect": {
+        const machineId = String(args.machineId ?? "");
+        githubRequestAuthCapabilities.delete(machineId);
+        return connections.reconnectSsh(machineId, args.upgrade === true);
+      }
       case "remote_ssh_poll":
         return connections.sshJob(String(args.jobId ?? "")).view();
       case "remote_ssh_answer":

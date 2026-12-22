@@ -37,6 +37,12 @@ installNativeContextMenuGuard();
 // reference resolves consistently. The IPC call is local and failures remain
 // best-effort, falling back to inference from a session's cwd.
 const browserHosted = typeof isTauri === "function" && !isTauri();
+if (browserHosted) {
+  window.addEventListener("vite:preloadError", (event) => {
+    event.preventDefault();
+    window.location.reload();
+  });
+}
 const primeHomeDir = () => homeDir().then(setHomeDir).catch(() => {});
 if (browserHosted) void primeHomeDir();
 // Browser project paths are host-qualified; a late local home answer must not

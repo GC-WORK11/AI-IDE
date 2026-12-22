@@ -1317,7 +1317,7 @@ function InboxPage({
             GitHub
           </span>
         }
-        description="Pull requests, reviews, and issues, read through the GitHub CLI."
+        description="Pull requests, reviews, and issues through secure GitHub sign-in or the GitHub CLI."
       >
         <GithubSettings />
       </Group>
@@ -1494,7 +1494,7 @@ function GithubSettings() {
     <>
       <Row label="Connection" description={description}>
         <span className="text-[12px] text-content/50">{label}</span>
-        {!checking && !status?.installed ? (
+        {!checking && !status?.connected && !status?.installed ? (
           <SecondaryButton
             onClick={() => {
               void openUrl("https://cli.github.com/").catch(() => {});
@@ -1506,7 +1506,7 @@ function GithubSettings() {
         {status?.connected && status.oauth ? (
           <SecondaryButton onClick={() => void disconnect()}>Disconnect</SecondaryButton>
         ) : null}
-        {!checking && status?.installed && !status.connected && status.oauthConfigured ? (
+        {!checking && !status?.connected && status?.oauthConfigured ? (
           <SecondaryButton onClick={() => void beginConnect()} disabled={connecting}>
             {connecting ? "Waiting for GitHub" : "Connect GitHub"}
           </SecondaryButton>

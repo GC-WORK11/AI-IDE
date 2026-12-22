@@ -158,7 +158,7 @@ function localCommand(command: string, args: InvokeArgs): { handled: boolean; va
     case "reminder_open":
       return handled();
     case "mobile_status":
-      return handled({ enabled: false, listening: false, name: "AI-IDE", fingerprint: null, addresses: [], devices: [], openRouter: false, remoteAddress: null, routerStatus: null });
+      return handled({ enabled: false, listening: false, name: "AI-IDE", fingerprint: null, addresses: [], devices: [], openRouter: false, remoteAddress: "", routerStatus: "Off" });
     case "resource_usage":
       return handled({ cpuPercent: 0, memoryPressure: 0 });
     case "clipboard_file_paths":
@@ -179,10 +179,13 @@ function localCommand(command: string, args: InvokeArgs): { handled: boolean; va
     case "fetch_inbox_media":
       return handled(null);
     case "fetch_claude_usage":
+      return handled({ status: "unavailable", error: "Claude usage unavailable" });
     case "fetch_devin_usage":
+      return handled({ status: "unavailable", error: "Devin usage unavailable" });
     case "fetch_opencode_go_usage":
+      return handled({ status: "unavailable", error: "OpenCode Go usage unavailable" });
     case "fetch_pi_usage":
-      return handled(null);
+      return handled({ status: "unavailable", error: "Pi usage unavailable" });
     case "provider_account_identity":
       return handled(null);
     case "harness_free_port":
