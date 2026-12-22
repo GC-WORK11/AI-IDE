@@ -24,6 +24,10 @@ Useful environment variables:
 - `AI_ID_DISABLE_LOCAL_LOGIN=1`: disable the one-click loopback sign-in button and always require the access key.
 - `AI_ID_GITHUB_CLIENT_ID`: AI-IDE OAuth client ID for browser GitHub device sign-in. Without one, browser device sign-in is disabled and existing/manual `gh auth login` credentials are used.
 
+## Integrated terminals
+
+Terminal tabs use real pseudo-terminals on the host through a small embedded python3 helper (`host/pty-helper.py`), so interactive shells, full-screen programs, resizing, and shell exit codes all behave as they do on the desktop app. Linux and macOS hosts need only `python3` on `PATH`; no native Node modules are installed anywhere. Windows hosts and machines without python3 report a clear unsupported error instead of a broken terminal.
+
 ## Security posture
 
 AI-IDE is a single-user trusted-operator control plane. Any valid web session can open arbitrary project folders on the server and run coding agents there. Do not expose it as multi-user shared hosting. Put it behind TLS and authentication-aware networking, keep the access key private, and use a firewall or private network/VPN for remote access. Direct loopback users can use one-click local sign-in; proxied or non-loopback deployments must use the access key.
@@ -59,4 +63,4 @@ npm run test:host
 npm test
 ```
 
-Current checkout validation: 5,588 frontend tests passed, 139 host tests passed (including the Windows bootstrap suite under real PowerShell), 14 web-server tests passed, and root/web/host TypeScript checks passed. On this Linux development machine, simulated fast-cellular first usable paint was below one second, warm workspace restore was about 0.3 seconds, loopback host invocation was sub-millisecond after warmup, and SSH-forwarded loopback host RPC was 1.6–2.8 ms (median 1.9 ms). The SSH upgrade path was verified live by SHA-256 equality between the served artifact and the installed runtime, service restart, runtime pruning, and host capability discovery. The Windows PowerShell bootstrap/installer path was verified end-to-end with real PowerShell 7.4.6 (MONOCODE_TEST_PWSH), including install, checksum enforcement, upgrade service restart, and bad-package rejection.
+Current checkout validation: 5,588 frontend tests passed, 146 host tests passed (including the Windows bootstrap suite under real PowerShell), 14 web-server tests passed, and root/web/host TypeScript checks passed. On this Linux development machine, simulated fast-cellular first usable paint was below one second, warm workspace restore was about 0.3 seconds, loopback host invocation was sub-millisecond after warmup, and SSH-forwarded loopback host RPC was 1.6–2.8 ms (median 1.9 ms). The SSH upgrade path was verified live by SHA-256 equality between the served artifact and the installed runtime, service restart, runtime pruning, and host capability discovery. The Windows PowerShell bootstrap/installer path was verified end-to-end with real PowerShell 7.4.6 (MONOCODE_TEST_PWSH), including install, checksum enforcement, upgrade service restart, and bad-package rejection.
