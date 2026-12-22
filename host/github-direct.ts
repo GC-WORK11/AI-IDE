@@ -239,7 +239,7 @@ async function directList(token: string, args: string[]): Promise<string> {
     if (args.includes("@me")) parts.push("assignee:@me");
     const result = JSON.parse(await api(
       token,
-      `search/issues?q=${encodeURIComponent(parts.join(" "))}&per_page=${limit}`,
+      `search/issues?q=${encodeURIComponent(parts.join(" "))}&per_page=${limit}&sort=created&order=desc`,
     )) as { items?: any[] };
     rows = result.items ?? [];
   } else {
