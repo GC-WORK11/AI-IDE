@@ -214,16 +214,19 @@ it("resolves the current branch pull request through the direct GitHub API", asy
         state: "open",
       }]), { status: 200 });
     }
+    if (url.includes("/pulls/11/files?"))
+      return new Response(JSON.stringify([{ filename: "branch-file", additions: 2, deletions: 1 }]), { status: 200 });
     return new Response("not found", { status: 404, statusText: "Not Found" });
   }));
   const output = await withGithubToken(token, () => githubGh(repo, [
-    "pr", "view", "--json", "number,title,url,state",
+    "pr", "view", "--json", "number,title,url,state,files",
   ]));
   expect(JSON.parse(output)).toMatchObject({
     number: 11,
     title: "Branch pull",
     url: "https://github.com/owner/repo/pull/11",
     state: "OPEN",
+    files: [{ path: "branch-file", additions: 2, deletions: 1 }],
   });
 });
 
@@ -269,6 +272,16 @@ it("fills pull request metadata from commits through the direct GitHub API", asy
   await withGithubToken(token, () => githubGh(repo, ["pr", "create", "--fill"]));
   expect(calls.filter((call) => call.method === "POST").at(-1)?.body).toEqual({
     title: "Direct title",
+    body: "Direct body",
+    base: "main",
+    head: "feature",
+  });
+
+  await withGithubToken(token, () => githubGh(repo, [
+    "pr", "create", "--fill", "--title", "Explicit title", "--base", "main", "--head", "feature",
+  ]));
+  expect(calls.filter((call) => call.method === "POST").at(-1)?.body).toEqual({
+    title: "Explicit title",
     body: "Direct body",
     base: "main",
     head: "feature",

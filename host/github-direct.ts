@@ -205,7 +205,7 @@ async function restRows(
   path: string,
   limit: number,
   keep: (row: any) => boolean = () => true,
-  maxPages = 10,
+  maxPages = Number.POSITIVE_INFINITY,
 ): Promise<any[]> {
   const rows: any[] = [];
   for (let page = 1; page <= maxPages && rows.length < limit; page++) {
@@ -347,6 +347,7 @@ async function directView(token: string, cwd: string, args: string[]): Promise<s
     row = rows[0];
     if (!row) throw new Error("no pull requests found for branch");
   }
+  const itemNumber = number ?? String(row.number ?? "");
   const mapped: Record<string, unknown> = {
     ...itemBase(row, pull),
     baseRefName: pull ? row.base?.ref ?? "" : undefined,
@@ -358,7 +359,7 @@ async function directView(token: string, cwd: string, args: string[]): Promise<s
   };
   const fields = selectedFields(args);
   if (pull && fields.includes("files")) {
-    const files = await restRows(token, `${repoPath(repo)}/pulls/${number}/files`, 1000);
+    const files = await restRows(token, `${repoPath(repo)}/pulls/${itemNumber}/files`, Number.POSITIVE_INFINITY);
     mapped.files = files.map((file) => ({
       path: file.filename ?? "",
       additions: file.additions ?? 0,
@@ -370,7 +371,7 @@ async function directView(token: string, cwd: string, args: string[]): Promise<s
     const result = JSON.parse(await graphql(
       token,
       "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewDecision}}}",
-      { owner, name, number: Number(number) },
+      { owner, name, number: Number(itemNumber) },
     )) as any;
     mapped.reviewDecision = result.data?.repository?.pullRequest?.reviewDecision ?? "";
   }
@@ -417,12 +418,20 @@ async function gitText(cwd: string, args: string[]): Promise<string> {
   return stdout.trim();
 }
 
-async function filledPullRequest(token: string, cwd: string, repo: string): Promise<{ title: string; body: string; base: string; head: string }> {
-  const head = await gitText(cwd, ["branch", "--show-current"]);
-  if (!head) throw new Error("No branch is checked out");
+async function filledPullRequest(
+  token: string,
+  cwd: string,
+  repo: string,
+  explicitBase?: string,
+  explicitHead?: string,
+): Promise<{ title: string; body: string; base: string; head: string }> {
+  const current = await gitText(cwd, ["branch", "--show-current"]);
+  const requestedHead = explicitHead || current;
+  if (!requestedHead) throw new Error("No branch is checked out");
+  const head = requestedHead.includes(":") ? requestedHead.split(":").pop() ?? requestedHead : requestedHead;
   const repository = JSON.parse(await api(token, repoPath(repo))) as { default_branch?: string };
   const configuredBase = await gitText(cwd, ["config", "--get", `branch.${head}.gh-merge-base`]).catch(() => "");
-  const base = configuredBase || repository.default_branch || "main";
+  const base = explicitBase || configuredBase || repository.default_branch || "main";
   let start = "";
   for (const ref of [`origin/${base}`, base]) {
     start = await gitText(cwd, ["rev-parse", "--verify", ref]).catch(() => "");
@@ -430,7 +439,7 @@ async function filledPullRequest(token: string, cwd: string, repo: string): Prom
   }
   if (!start) throw new Error(`Could not find the ${base} revision`);
   const output = await gitText(cwd, [
-    "log", "--reverse", "--format=%s%x00%b%x01", `${start}..HEAD`,
+    "log", "--reverse", "--format=%s%x00%b%x01", `${start}..${head}`,
   ]);
   const commits = output.split("\x01").map((entry) => entry.replace(/^\n+|\n+$/g, "")).filter(Boolean)
     .map((entry) => {
@@ -439,13 +448,13 @@ async function filledPullRequest(token: string, cwd: string, repo: string): Prom
     });
   if (!commits.length) throw new Error("This branch has no commits ahead of its base");
   if (commits.length === 1) {
-    return { title: commits[0].title, body: commits[0].body, base, head };
+    return { title: commits[0].title, body: commits[0].body, base, head: requestedHead };
   }
   return {
     title: head,
     body: commits.map((commit) => `- ${commit.title}`).join("\n"),
     base,
-    head,
+    head: requestedHead,
   };
 }
 
@@ -455,8 +464,8 @@ async function directPrCreate(token: string, cwd: string, args: string[]): Promi
   let body = flag(args, "--body");
   let base = flag(args, "--base");
   let head = flag(args, "--head");
-  if ((!title || !base || !head) && args.includes("--fill")) {
-    const filled = await filledPullRequest(token, cwd, repo);
+  if (args.includes("--fill")) {
+    const filled = await filledPullRequest(token, cwd, repo, base, head);
     title ??= filled.title;
     body ??= filled.body;
     base ??= filled.base;
