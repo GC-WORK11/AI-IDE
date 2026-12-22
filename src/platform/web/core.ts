@@ -362,13 +362,10 @@ const BATCHABLE_COMMANDS = new Set([
 ]);
 
 const BATCHABLE_REMOTE_METHODS = new Set([
-  "environment.describe",
   "projects.list",
   "projects.browse",
   "sessions.list",
-  "sessions.sync",
   "sessions.get",
-  "models.list",
   "git.branches",
   "git.worktrees",
 ]);

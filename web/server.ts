@@ -476,6 +476,12 @@ function loopbackSocketAddress(address: string | undefined): boolean {
   return address === "localhost" || address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1" || (address?.startsWith("127.") ?? false);
 }
 
+function loopbackHostHeader(value: string | undefined): boolean {
+  if (!value) return false;
+  const host = value.trim().toLowerCase().replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
+  return host === "localhost" || host === "::1" || host.startsWith("127.");
+}
+
 function cookies(request: IncomingMessage): Map<string, string> {
   const out = new Map<string, string>();
   const raw = request.headers.cookie;
@@ -543,6 +549,7 @@ function login(response: ServerResponse, error = false): void {
     "Content-Type": "text/html; charset=utf-8",
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
   });
   response.end(LOGIN_PAGE.replace("</body>", error ? "<script>document.querySelector('.error').textContent='That access key did not match.'</script></body>" : "</body>"));
 }
@@ -582,6 +589,63 @@ function translateRemoteArgs(value: unknown): { value: unknown; environmentId?: 
   const remote = parseRemotePath(value);
   if (remote) return { value: remote.hostPath, environmentId: remote.environmentId };
   return { value };
+}
+
+const WEB_BATCH_COMMANDS = new Set([
+  "remote_machines",
+  "home_dir",
+  "default_cwd",
+  "file_icons",
+  "list_dir",
+  "list_project_files",
+  "read_text_file",
+  "read_binary_file",
+  "read_file_preview",
+  "stat_files",
+  "git_diff_index",
+  "git_diff_files",
+  "git_diff_stats",
+  "git_file_diff",
+  "git_locate_files",
+  "git_head_message",
+  "git_pr_status",
+  "git_history",
+  "git_commit_files",
+  "git_commit_file_diff",
+  "git_staged_context",
+  "git_range_context",
+  "git_branches",
+  "git_worktrees",
+  "search_project",
+  "git_github_status",
+  "git_github_repo",
+  "git_github_repositories",
+  "git_github_work_items",
+  "git_github_work_item",
+  "git_github_work_item_details",
+  "git_github_work_item_thread",
+  "git_github_pr_diff",
+  "git_github_pr_checks",
+  "git_github_check_details",
+]);
+
+const WEB_BATCH_REMOTE_METHODS = new Set([
+  "projects.list",
+  "projects.browse",
+  "sessions.list",
+  "sessions.get",
+  "git.branches",
+  "git.worktrees",
+]);
+
+function webBatchCommandAllowed(command: string, args: unknown): boolean {
+  if (command.startsWith("harness_resolve_")) return true;
+  if (WEB_BATCH_COMMANDS.has(command)) return true;
+  if (command !== "remote_request") return false;
+  const method = args && typeof args === "object" && !Array.isArray(args)
+    ? (args as { method?: unknown }).method
+    : undefined;
+  return WEB_BATCH_REMOTE_METHODS.has(String(method ?? ""));
 }
 
 const REMOTE_INVOKE_COMMANDS = new Set([
@@ -668,6 +732,7 @@ async function serveStatic(
     "Content-Type": type,
     "Cache-Control": immutable ? "public, max-age=31536000, immutable" : file.endsWith("index.html") ? "no-cache" : "public, max-age=3600",
     "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
     "Cross-Origin-Resource-Policy": "same-origin",
   };
   if (file.endsWith("index.html")) {
@@ -1138,7 +1203,7 @@ export async function startWebServer(options: {
   };
 
   const server = createServer(
-    { requestTimeout: 30_000, headersTimeout: 10_000, maxHeaderSize: 8192 },
+    { requestTimeout: 130_000, headersTimeout: 10_000, maxHeaderSize: 8192 },
     async (request, response) => {
       try {
         const url = new URL(request.url ?? "/", "http://local");
@@ -1149,7 +1214,7 @@ export async function startWebServer(options: {
         if (url.pathname === "/web/login-local" && request.method === "POST") {
           const trustedProxy = process.env.AI_ID_TRUSTED_TLS_PROXY === "1";
           const enabled = process.env.AI_ID_DISABLE_LOCAL_LOGIN !== "1";
-          if (!enabled || trustedProxy || !loopbackSocketAddress(request.socket.remoteAddress)) {
+          if (!enabled || trustedProxy || !loopbackSocketAddress(request.socket.remoteAddress) || !loopbackHostHeader(request.headers.host)) {
             sendJson(response, 403, { error: "Local sign-in is unavailable" });
             return;
           }
@@ -1216,9 +1281,10 @@ export async function startWebServer(options: {
             return;
           }
           const input = await readBody(request);
-          if (!Array.isArray(input.requests) || input.requests.length > 100)
+          if (!Array.isArray(input.requests) || input.requests.length > 32)
             throw new Error("Invalid web command batch");
-          const results = await Promise.all(input.requests.map(async (item: unknown) => {
+          const batchRequests = input.requests as unknown[];
+          const normalizedRequests = batchRequests.map((item: unknown) => {
             if (
               !item ||
               typeof item !== "object" ||
@@ -1226,24 +1292,55 @@ export async function startWebServer(options: {
               typeof (item as { command?: unknown }).command !== "string" ||
               (item as { command: string }).command.length > 160
             ) {
-              return { error: "Invalid web command" };
+              return { error: "Invalid web command" } as const;
             }
             const command = (item as { command: string }).command;
             const args = (item as { args?: unknown }).args ?? {};
-            try {
-              const result = await invoke(
-                command,
-                typeof args === "object" && args !== null && !Array.isArray(args)
-                  ? (args as Record<string, unknown>)
-                  : {},
-              );
-              return { result: result ?? null };
-            } catch (error) {
-              const message = error instanceof Error ? error.message : String(error);
-              if (!command.startsWith("harness_resolve_")) console.warn(`[invoke:${command}] ${message}`);
-              return { error: message };
-            }
-          }));
+            if (!webBatchCommandAllowed(command, args))
+              return { error: "This command cannot be batched" } as const;
+            return { command, args } as const;
+          });
+          if (normalizedRequests.some((item) => "error" in item)) {
+            sendJson(response, 200, {
+              result: normalizedRequests.map((item) =>
+                "error" in item ? { error: item.error } : { error: "Batch rejected before execution" }
+              ),
+            });
+            return;
+          }
+          const results: Array<{ result?: unknown; error?: string }> = new Array(normalizedRequests.length);
+          let nextRequest = 0;
+          const workers = Array.from(
+            { length: Math.min(8, normalizedRequests.length) },
+            async () => {
+              for (;;) {
+                const index = nextRequest;
+                nextRequest += 1;
+                if (index >= normalizedRequests.length) return;
+                const requestItem = normalizedRequests[index];
+                if ("error" in requestItem) {
+                  results[index] = { error: requestItem.error };
+                  continue;
+                }
+                const { command } = requestItem;
+                const args = requestItem.args;
+                try {
+                  const result = await invoke(
+                    command,
+                    typeof args === "object" && args !== null && !Array.isArray(args)
+                      ? (args as Record<string, unknown>)
+                      : {},
+                  );
+                  results[index] = { result: result ?? null };
+                } catch (error) {
+                  const message = error instanceof Error ? error.message : String(error);
+                  if (!command.startsWith("harness_resolve_")) console.warn(`[invoke:${command}] ${message}`);
+                  results[index] = { error: message };
+                }
+              }
+            },
+          );
+          await Promise.all(workers);
           sendJsonCompressed(request, response, 200, { result: results });
           return;
         }

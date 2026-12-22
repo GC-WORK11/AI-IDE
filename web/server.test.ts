@@ -2,6 +2,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { brotliCompressSync } from "node:zlib";
+import { connect } from "node:net";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { startWebServer } from "./server";
 
@@ -116,9 +117,25 @@ test("batches simultaneous web commands with per-command results", async () => {
   expect(response.status).toBe(200);
   const body = await response.json();
   expect(body.result).toHaveLength(3);
-  expect(body.result[0].result.some((machine: { id?: string }) => machine.id === "local")).toBe(true);
-  expect(typeof body.result[1].result).toBe("string");
-  expect(body.result[2].error).toContain("Unsupported web command");
+  expect(body.result[0].error).toBe("Batch rejected before execution");
+  expect(body.result[1].error).toBe("Batch rejected before execution");
+  expect(body.result[2].error).toBe("This command cannot be batched");
+});
+
+test("rejects local one-click sign-in from a rebound host name", async () => {
+  const status = await new Promise<number>((resolve, reject) => {
+    const socket = connect(server.port, "127.0.0.1");
+    let response = "";
+    socket.on("connect", () => {
+      socket.end(`POST /web/login-local HTTP/1.1\r\nHost: evil.example:${server.port}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+    });
+    socket.on("data", (chunk) => {
+      response += chunk.toString("utf8");
+    });
+    socket.on("error", reject);
+    socket.on("close", () => resolve(Number(response.match(/^HTTP\/1\.1 (\d+)/)?.[1] ?? 0)));
+  });
+  expect(status).toBe(403);
 });
 
 test("registers the embedded local machine without exposing its token", async () => {

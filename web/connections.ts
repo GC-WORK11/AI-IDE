@@ -416,7 +416,10 @@ export class WebConnections {
     params: unknown,
   ): Promise<any> {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 30_000);
+    const timeout = setTimeout(
+      () => controller.abort(),
+      method === "text.prompt" ? 130_000 : 30_000,
+    );
     try {
       const response = await fetch(`${endpoint}/rpc`, {
         method: "POST",

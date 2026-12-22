@@ -351,3 +351,73 @@ it("writes text atomically while preserving permissions and cleaning temporary f
     expect(readFileSync(file, "utf8")).toBe("after\n");
   }
 });
+
+it("propagates request-scoped GitHub credentials into push/pull and PR child processes", async () => {
+  const { home, commands, repo } = fixture();
+  const project = repo();
+  const bin = join(home, "fake-bin");
+  const log = join(home, "credential-log");
+  mkdirSync(bin);
+  const script = `#!/bin/sh
+{
+  echo "tool:$(basename "$0")"
+  echo "GH_TOKEN=\${GH_TOKEN-}"
+  echo "GIT_CONFIG_COUNT=\${GIT_CONFIG_COUNT-}"
+  echo "GIT_CONFIG_KEY_0=\${GIT_CONFIG_KEY_0-}"
+  echo "GIT_CONFIG_VALUE_0=\${GIT_CONFIG_VALUE_0-}"
+  echo "args:$*"
+} > '${log}'
+`;
+  writeFileSync(join(bin, "git"), script, { mode: 0o700 });
+  writeFileSync(join(bin, "gh"), script, { mode: 0o700 });
+  const original = {
+    path: process.env.PATH,
+    gh: process.env.GH_TOKEN,
+    github: process.env.GITHUB_TOKEN,
+    count: process.env.GIT_CONFIG_COUNT,
+    key: process.env.GIT_CONFIG_KEY_0,
+    value: process.env.GIT_CONFIG_VALUE_0,
+  };
+  process.env.PATH = `${bin}:${original.path ?? ""}`;
+  delete process.env.GH_TOKEN;
+  delete process.env.GITHUB_TOKEN;
+  delete process.env.GIT_CONFIG_COUNT;
+  delete process.env.GIT_CONFIG_KEY_0;
+  delete process.env.GIT_CONFIG_VALUE_0;
+  const token = "gho_test_token_12345678901234567890";
+  try {
+    const { withGithubToken } = await import("./github");
+    await withGithubToken(token, async () => {
+      await commands.run("git_pull", { cwd: project.cwd });
+      const pull = readFileSync(log, "utf8");
+      expect(pull).toContain("tool:git");
+      expect(pull).toContain("GIT_CONFIG_KEY_0=http.https://github.com/.extraheader");
+      expect(pull).toContain(`GIT_CONFIG_VALUE_0=AUTHORIZATION: bearer ${token}`);
+      expect(pull).toContain("GH_TOKEN=\n");
+
+      await commands.run("git_pr_create", {
+        cwd: project.cwd,
+        title: "Title",
+        body: "Body",
+        base: "main",
+        head: "branch",
+      });
+      const pr = readFileSync(log, "utf8");
+      expect(pr).toContain("tool:gh");
+      expect(pr).toContain(`GH_TOKEN=${token}`);
+      expect(pr).toContain("GIT_CONFIG_VALUE_0=\n");
+    });
+  } finally {
+    process.env.PATH = original.path;
+    if (original.gh === undefined) delete process.env.GH_TOKEN;
+    else process.env.GH_TOKEN = original.gh;
+    if (original.github === undefined) delete process.env.GITHUB_TOKEN;
+    else process.env.GITHUB_TOKEN = original.github;
+    if (original.count === undefined) delete process.env.GIT_CONFIG_COUNT;
+    else process.env.GIT_CONFIG_COUNT = original.count;
+    if (original.key === undefined) delete process.env.GIT_CONFIG_KEY_0;
+    else process.env.GIT_CONFIG_KEY_0 = original.key;
+    if (original.value === undefined) delete process.env.GIT_CONFIG_VALUE_0;
+    else process.env.GIT_CONFIG_VALUE_0 = original.value;
+  }
+});

@@ -407,7 +407,7 @@ export function createHostServer(
             const cwd = String(params.cwd ?? "");
             const prompt = String(params.prompt ?? "");
             if (!runner) throw new Error("This provider does not support isolated text prompts");
-            if (!isAbsolute(cwd) || cwd.includes("\0") || !prompt || prompt.length > 256 * 1024)
+            if (!isAbsolute(cwd) || cwd.includes("\0") || !prompt || prompt.includes("\0") || prompt.length > 256 * 1024)
               throw new Error("Invalid text prompt");
             const controller = new AbortController();
             const abort = () => controller.abort();

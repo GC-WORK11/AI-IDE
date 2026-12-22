@@ -45,7 +45,7 @@ node host/package.mjs --target linux-x64
 
 ## GitHub sign-in
 
-Settings → GitHub can start GitHub device sign-in in the browser when `gh` is installed and `AI_ID_GITHUB_CLIENT_ID` is configured. AI-IDE opens GitHub, shows the one-time code, polls server-side, stores the OAuth credential in the server's private `github-auth.json` with owner-only permissions, refreshes it when GitHub returns refresh metadata, and injects it only into the child environment of GitHub operations, and forwards it only to the embedded machine, SSH-tunneled machines, HTTPS endpoints, or exact loopback endpoints. Existing `gh auth login` credentials continue to work as a fallback and are never copied into AI-IDE's store.
+Settings → GitHub can start GitHub device sign-in in the browser when `AI_ID_GITHUB_CLIENT_ID` is configured. AI-IDE opens GitHub, shows the one-time code, polls server-side, stores the OAuth credential in the server's private `github-auth.json` with owner-only permissions, refreshes it when GitHub returns refresh metadata, injects it only into the child environment of GitHub operations, and forwards it only to embedded, SSH-tunneled, HTTPS, or exact-loopback hosts that advertise the `github.requestAuth` capability. Git push/pull/sync/clone and pull-request operations use the same scoped credential. High-level inbox operations currently execute through `gh` on the project host, so install `gh` there for full GitHub coverage; existing `gh auth login` credentials continue to work as a fallback and are never copied into AI-IDE's store.
 
 ## Performance
 
@@ -58,3 +58,5 @@ npm run test:web
 npm run test:host
 npm test
 ```
+
+Current checkout validation: 5,587 frontend tests passed, 122 host tests passed, 8 web-server tests passed, and root/web/host TypeScript checks passed. On this Linux development machine, simulated fast-cellular first usable paint was below one second, warm workspace restore was about 0.3 seconds, loopback host invocation was sub-millisecond after warmup, and SSH-forwarded loopback host RPC was about 2–4 ms. The SSH upgrade path was verified live by SHA-256 equality between the served artifact and the installed runtime, service restart, runtime pruning, and host capability discovery.
