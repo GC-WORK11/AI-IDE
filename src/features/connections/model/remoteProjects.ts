@@ -47,14 +47,38 @@ export function parseRemotePath(
   };
 }
 
+function bootstrapProject(): RemoteProject | undefined {
+  if (typeof window === "undefined") return undefined;
+  const value = (window as {
+    __AI_ID_BOOTSTRAP__?: {
+      project?: { environmentId?: unknown; projectId?: unknown; cwd?: unknown };
+    };
+  }).__AI_ID_BOOTSTRAP__?.project;
+  if (
+    !value ||
+    typeof value.environmentId !== "string" ||
+    typeof value.projectId !== "string" ||
+    typeof value.cwd !== "string"
+  )
+    return undefined;
+  return {
+    key: remoteProjectKey(value.environmentId, value.cwd),
+    environmentId: value.environmentId,
+    projectId: value.projectId,
+    cwd: value.cwd,
+  };
+}
+
 function readAll(): Record<string, RemoteProject> {
+  const seeded = bootstrapProject();
   try {
     const value: unknown = JSON.parse(localStorage.getItem(KEY) ?? "{}");
-    return value && typeof value === "object"
+    const stored = value && typeof value === "object"
       ? (value as Record<string, RemoteProject>)
       : {};
+    return seeded ? { [seeded.key]: seeded, ...stored } : stored;
   } catch {
-    return {};
+    return seeded ? { [seeded.key]: seeded } : {};
   }
 }
 

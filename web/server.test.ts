@@ -36,7 +36,7 @@ beforeAll(async () => {
   const dist = join(root, "dist");
   const data = join(root, "data");
   await mkdir(join(dist, "assets"), { recursive: true });
-  await writeFile(join(dist, "index.html"), "<html>AI-IDE</html>");
+  await writeFile(join(dist, "index.html"), "<html><head></head><body>AI-IDE</body></html>");
   await writeFile(join(dist, "assets", "app-abcdef12.js"), "console.log('ai-id')");
   await writeFile(join(dist, "assets", "app-abcdef12.js.br"), brotliCompressSync("brotli-test"));
   await writeFile(join(root, "outside.txt"), "outside");
@@ -82,7 +82,10 @@ test("gates the app behind the access key and creates an HttpOnly session", asyn
   const index = await request("/");
   expect(index.status).toBe(200);
   expect(index.headers.get("cache-control")).toBe("no-cache");
-  expect(await index.text()).toContain("AI-IDE");
+  const html = await index.text();
+  expect(html).toContain("AI-IDE");
+  expect(html).toContain("__AI_ID_BOOTSTRAP__");
+  expect(html).toContain("defaultCwd");
 });
 
 test("serves immutable compressed assets and rejects symlink escapes", async () => {
@@ -135,6 +138,15 @@ test("stores and deletes provider credentials server-side", async () => {
   expect((await invoke("ai_id_provider_credentials_status")).body.result.claude).toBe(false);
 });
 
+
+
+test("browser GitHub device sign-in requires AI-IDE's own OAuth client", async () => {
+  const result = await invoke("git_github_connect_begin");
+  expect(result.status).toBe(400);
+  expect(result.body.error ?? result.body.result?.error ?? "").toContain("AI_ID_GITHUB_CLIENT_ID");
+  const cancelled = await invoke("git_github_connect_cancel", { jobId: "missing" });
+  expect(cancelled.status).toBe(200);
+});
 
 test("serves only requested file icon glyphs", async () => {
   const result = await invoke("file_icons", {

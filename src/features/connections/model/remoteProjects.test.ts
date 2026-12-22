@@ -78,3 +78,16 @@ it("passes an already-remote tab checkout through untouched", () => {
     ),
   ).toBe(wrapped);
 });
+
+it("seeds the server's launch project without local storage", () => {
+  (window as { __AI_ID_BOOTSTRAP__?: unknown }).__AI_ID_BOOTSTRAP__ = {
+    project: { environmentId: "env", projectId: "project", cwd: "/srv/app" },
+  };
+  expect(remoteProjectFor(remotePath("env", "/srv/app"))).toEqual({
+    key: remotePath("env", "/srv/app"),
+    environmentId: "env",
+    projectId: "project",
+    cwd: "/srv/app",
+  });
+  delete (window as { __AI_ID_BOOTSTRAP__?: unknown }).__AI_ID_BOOTSTRAP__;
+});

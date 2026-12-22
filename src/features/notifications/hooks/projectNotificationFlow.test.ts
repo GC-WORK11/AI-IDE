@@ -54,6 +54,8 @@ function Harness() {
 }
 async function mount() {
   await act(async () => root.render(createElement(Harness)));
+  // Establish the first already-read snapshot before a test mutates items.
+  await act(async () => vi.advanceTimersByTimeAsync(3_000));
 }
 function entry(index: number) {
   return { key: inboxItemKey(items[index]), updatedAt: items[index].updatedAt };
@@ -63,7 +65,7 @@ async function pollUpdated(...indices: number[]) {
   items = items.map((item, index) =>
     indices.includes(index) ? { ...item, updatedAt } : item,
   );
-  await act(async () => vi.advanceTimersByTimeAsync(2 * 60_000));
+  await act(async () => vi.advanceTimersByTimeAsync(148_000));
 }
 function projectRow(name: string) {
   return container
@@ -223,6 +225,7 @@ it("bulk mutes through Settings and resumes just one project without losing unre
   expect(isInboxEntryUnseen(entry(1))).toBe(true);
 
   click(projectRow("one"), "Resume notifications");
+  await act(async () => {});
   expect(loadNotificationPreferences()[oneId].mutedUntil).toBeUndefined();
   expect(loadNotificationPreferences()[twoId].mutedUntil).toBeNull();
   expect(activity.unseen).toBe(true);

@@ -62,6 +62,15 @@ function sessionSummary(row: SessionRow): SessionRow {
   return { ...row, blocks: undefined };
 }
 
+function webBootstrap():
+  | { homeDir?: string; defaultCwd?: string }
+  | undefined {
+  if (typeof window === "undefined") return undefined;
+  return (window as {
+    __AI_ID_BOOTSTRAP__?: { homeDir?: string; defaultCwd?: string };
+  }).__AI_ID_BOOTSTRAP__;
+}
+
 function localCommand(command: string, args: InvokeArgs): { handled: boolean; value?: unknown } {
   const handled = (value: unknown = null) => ({ handled: true, value });
   switch (command) {
@@ -114,8 +123,9 @@ function localCommand(command: string, args: InvokeArgs): { handled: boolean; va
     case "notification_permission":
       return handled(typeof Notification === "undefined" ? "denied" : Notification.permission);
     case "home_dir":
+      return handled(webBootstrap()?.homeDir ?? "/");
     case "default_cwd":
-      return handled("/");
+      return handled(webBootstrap()?.defaultCwd ?? "/");
     case "harness_runtime_binary_paths":
       return handled(args.paths && typeof args.paths === "object" ? args.paths : {});
     case "harness_latest_version":
@@ -312,6 +322,8 @@ let webInvokeFlushQueued = false;
 
 const BATCHABLE_COMMANDS = new Set([
   "remote_machines",
+  "home_dir",
+  "default_cwd",
   "file_icons",
   "list_dir",
   "list_project_files",

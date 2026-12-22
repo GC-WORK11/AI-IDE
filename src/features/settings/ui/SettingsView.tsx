@@ -289,6 +289,7 @@ import {
   githubConnectBegin,
   githubConnectCancel,
   githubConnectPoll,
+  githubDisconnect,
   githubStatus,
   type GithubConnectBegin,
   type GithubStatus,
@@ -1425,7 +1426,10 @@ function GithubSettings() {
           void checkStatus();
           return;
         }
-        timer = setTimeout(() => void poll(), 1_000);
+        timer = setTimeout(
+          () => void poll(),
+          result.retryAfterMs ?? connect.intervalMs ?? 5_000,
+        );
       } catch (err) {
         if (cancelled) return;
         setConnecting(false);
@@ -1433,7 +1437,7 @@ function GithubSettings() {
         setError(err instanceof Error ? err.message : String(err));
       }
     };
-    timer = setTimeout(() => void poll(), 1_000);
+    timer = setTimeout(() => void poll(), connect.intervalMs ?? 5_000);
     return () => {
       cancelled = true;
       clearTimeout(timer);
@@ -1458,6 +1462,17 @@ function GithubSettings() {
     setConnect(null);
     setConnecting(false);
   }, [connect]);
+
+  const disconnect = useCallback(async () => {
+    setError(null);
+    try {
+      await githubDisconnect();
+      clearInboxCache();
+      await checkStatus();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [checkStatus]);
 
   const description = status?.connected
     ? "GitHub CLI is installed and authenticated. AI-IDE uses it for GitHub inbox items."
@@ -1485,7 +1500,10 @@ function GithubSettings() {
             Installation guide
           </SecondaryButton>
         ) : null}
-        {!checking && status?.installed && !status.connected ? (
+        {status?.connected && status.oauth ? (
+          <SecondaryButton onClick={() => void disconnect()}>Disconnect</SecondaryButton>
+        ) : null}
+        {!checking && status?.installed && !status.connected && status.oauthConfigured ? (
           <SecondaryButton onClick={() => void beginConnect()} disabled={connecting}>
             {connecting ? "Waiting for GitHub" : "Connect GitHub"}
           </SecondaryButton>

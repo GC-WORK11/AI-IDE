@@ -165,6 +165,8 @@ export type GithubStatus = {
   connected: boolean;
   installed: boolean;
   authenticated: boolean;
+  oauth?: boolean;
+  oauthConfigured?: boolean;
 };
 
 export type GithubStarStatus = "starred" | "notStarred" | "unavailable";
@@ -280,6 +282,7 @@ export type GithubConnectBegin = {
   userCode: string;
   verificationUri: string;
   expiresAt: number;
+  intervalMs?: number;
 };
 
 export function githubConnectBegin(): Promise<GithubConnectBegin> {
@@ -288,12 +291,16 @@ export function githubConnectBegin(): Promise<GithubConnectBegin> {
 
 export function githubConnectPoll(
   jobId: string,
-): Promise<{ status: "pending" | "connected" }> {
+): Promise<{ status: "pending" | "connected"; retryAfterMs?: number }> {
   return invoke("git_github_connect_poll", { jobId });
 }
 
 export function githubConnectCancel(jobId: string): Promise<void> {
   return invoke("git_github_connect_cancel", { jobId });
+}
+
+export function githubDisconnect(): Promise<void> {
+  return invoke("git_github_disconnect");
 }
 
 /** Whether the active GitHub CLI account has starred AI-IDE. */

@@ -42,6 +42,7 @@ import {
   writeHostFile,
 } from "./workspace";
 import { WorkspaceCommands } from "./workspace-commands";
+import { withGithubToken } from "./github";
 import { discoverCodexModels } from "../src/integrations/harness/providers/codex/codexCatalog";
 import { discoverClaudeModels } from "../src/integrations/harness/providers/claude/claudeCatalog";
 import { discoverCursorModels } from "../src/integrations/harness/providers/cursor/cursorCatalog";
@@ -594,9 +595,17 @@ export function createHostServer(
             );
             break;
           }
-          case "workspace.run":
-            result = (await workspace.run(params.command, params.args)) ?? null;
+          case "workspace.run": {
+            const input =
+              params.args && typeof params.args === "object" && !Array.isArray(params.args)
+                ? { ...(params.args as Record<string, unknown>) }
+                : {};
+            const token = typeof input.githubToken === "string" ? input.githubToken : "";
+            delete input.githubToken;
+            const run = async () => (await workspace.run(params.command, input)) ?? null;
+            result = token ? await withGithubToken(token, run) : await run();
             break;
+          }
           case "files.search": {
             const project = engine.store.project(
               String(params.projectId ?? ""),

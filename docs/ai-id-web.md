@@ -1,6 +1,6 @@
 # AI-IDE web app
 
-AI-IDE is AI-IDE's existing React workspace hosted in a browser. The web server embeds the AI-IDE host on the machine where it runs, so agent sessions, files, Git, GitHub, and provider CLIs execute there rather than in the browser.
+AI-IDE is the existing React workspace hosted in a browser. The web server embeds the AI-IDE host on the machine where it runs, so agent sessions, files, Git, GitHub, and provider CLIs execute there rather than in the browser. The server automatically opens its launch directory as the first project when possible.
 
 ## Build and run
 
@@ -21,10 +21,12 @@ Useful environment variables:
 - `AI_ID_SECURE_COOKIES=1`: require HTTPS cookies behind a TLS proxy.
 - `AI_ID_TRUSTED_TLS_PROXY=1`: the non-loopback listener is behind a TLS-terminating proxy; also enables Secure cookies.
 - `AI_ID_ALLOW_INSECURE_HTTP=1`: deliberate plaintext private-network deployment. Without one of these two flags, AI-IDE refuses to bind a non-loopback plaintext listener.
+- `AI_ID_DISABLE_LOCAL_LOGIN=1`: disable the one-click loopback sign-in button and always require the access key.
+- `AI_ID_GITHUB_CLIENT_ID`: AI-IDE OAuth client ID for browser GitHub device sign-in. Without one, browser device sign-in is disabled and existing/manual `gh auth login` credentials are used.
 
 ## Security posture
 
-AI-IDE is a single-user trusted-operator control plane. Any valid web session can open arbitrary project folders on the server and run coding agents there. Do not expose it as multi-user shared hosting. Put it behind TLS and authentication-aware networking, keep the access key private, and use a firewall or private network/VPN for remote access.
+AI-IDE is a single-user trusted-operator control plane. Any valid web session can open arbitrary project folders on the server and run coding agents there. Do not expose it as multi-user shared hosting. Put it behind TLS and authentication-aware networking, keep the access key private, and use a firewall or private network/VPN for remote access. Direct loopback users can use one-click local sign-in; proxied or non-loopback deployments must use the access key.
 
 Provider API keys entered in the browser are stored only in `provider-credentials.json` inside the server's private data directory with owner-only file permissions. They are never returned to the browser. They currently apply to the embedded server host; SSH-connected machines should use provider CLIs or credentials already present on those machines.
 
@@ -41,9 +43,13 @@ node host/package.mjs --target linux-x64
 
 `npm run web:package` is intended for complete multi-target distribution builds.
 
+## GitHub sign-in
+
+Settings → GitHub can start GitHub device sign-in in the browser when `gh` is installed and `AI_ID_GITHUB_CLIENT_ID` is configured. AI-IDE opens GitHub, shows the one-time code, polls server-side, stores the OAuth credential in the server's private `github-auth.json` with owner-only permissions, refreshes it when GitHub returns refresh metadata, and injects it only into the child environment of GitHub operations. Existing `gh auth login` credentials continue to work as a fallback and are never copied into AI-IDE's store.
+
 ## Performance
 
-The production web build is code-split, precompressed with Brotli and gzip, and serves hashed assets as immutable. The workspace sidebar and session panes load as separate chunks so the first composer shell does not carry the full workspace implementation. Dynamic JSON responses over 1 KiB are compressed when the browser accepts compression. File-tree glyph resolution is batched on the server so the browser does not download the full 1.1 MB Material icon catalog. For public deployment, use a reverse proxy or CDN that provides TLS, HTTP/2 or HTTP/3, and compression passthrough.
+The production web build is code-split, precompressed with Brotli and gzip, and serves hashed assets as immutable. Boot configuration is inlined into the HTML, so no bootstrap round trip gates first paint. The workspace sidebar and session panes load as separate chunks so the first composer shell does not carry the full workspace implementation. Small compatible IPC reads are multiplexed through one batch endpoint, visible remote transcripts use host long polling, and dynamic JSON responses over 1 KiB are compressed when the browser accepts compression. File-tree glyph resolution is batched on the server so the browser does not download the full 1.1 MB Material icon catalog. For public deployment, use a reverse proxy or CDN that provides TLS, HTTP/2 or HTTP/3, and compression passthrough.
 
 ## Verification
 

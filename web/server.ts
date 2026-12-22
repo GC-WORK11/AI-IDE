@@ -1,7 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { spawn } from "node:child_process";
 import { createReadStream, existsSync } from "node:fs";
-import { mkdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -66,24 +65,44 @@ function materialFileIcon(pack: MaterialIconPack, fileName: string): string {
   return "file";
 }
 
+type GithubCredential = {
+  accessToken: string;
+  refreshToken?: string;
+  expiresAt?: number;
+  clientId: string;
+  scope?: string;
+  tokenType?: string;
+};
+
 type GithubDeviceJob = {
   id: string;
+  clientId: string;
   deviceCode: string;
   userCode: string;
   verificationUri: string;
   expiresAt: number;
   intervalMs: number;
   nextPollAt: number;
-  done: boolean;
-  error?: string;
+  cancelled: boolean;
+  exchange?: Promise<void>;
 };
 
 const githubDeviceJobs = new Map<string, GithubDeviceJob>();
-const GITHUB_CLI_OAUTH_CLIENT_ID = "178c6fc778ccc68e1d6a";
-const GITHUB_DEVICE_SCOPE = "repo read:org workflow";
+const GITHUB_DEVICE_SCOPE = "repo read:org offline_access";
 
 function githubClientId(): string {
-  return process.env.AI_ID_GITHUB_CLIENT_ID || GITHUB_CLI_OAUTH_CLIENT_ID;
+  const value = process.env.AI_ID_GITHUB_CLIENT_ID?.trim();
+  if (!value)
+    throw new Error(
+      "Browser GitHub sign-in needs an AI-IDE OAuth client ID. Set AI_ID_GITHUB_CLIENT_ID on the server, or run gh auth login manually.",
+    );
+  if (!/^[A-Za-z0-9_-]{8,200}$/.test(value))
+    throw new Error("AI_ID_GITHUB_CLIENT_ID is invalid");
+  return value;
+}
+
+function validGithubToken(value: unknown): value is string {
+  return typeof value === "string" && value.length >= 20 && value.length <= 4096 && !/\s/.test(value);
 }
 
 async function githubForm<T>(url: string, fields: Record<string, string>): Promise<T> {
@@ -97,73 +116,122 @@ async function githubForm<T>(url: string, fields: Record<string, string>): Promi
   });
   const value = await response.json().catch(() => ({})) as T & { error?: string; error_description?: string };
   if (!response.ok || value.error) {
-    throw new Error(value.error_description ?? value.error ?? `GitHub returned HTTP ${response.status}`);
+    const detail = value.error_description ?? value.error ?? `GitHub returned HTTP ${response.status}`;
+    throw new Error(value.error ? `${value.error}: ${detail}` : detail);
   }
   return value;
 }
 
-function runGhWithToken(token: string): Promise<void> {
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn(
-      "gh",
-      ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--with-token"],
-      {
-        env: { ...process.env, GH_PROMPT_DISABLED: "1" },
-        stdio: ["pipe", "ignore", "pipe"],
-        windowsHide: true,
-      },
-    );
-    let stderr = "";
-    child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (chunk) => {
-      stderr += chunk;
-    });
-    child.on("error", reject);
-    child.on("close", (code) => {
-      if (code === 0) resolvePromise();
-      else reject(new Error(stderr.trim() || `gh auth login exited ${code}`));
-    });
-    child.stdin.end(`${token}
-`);
-  });
+class GithubAuthStore {
+  private credential: GithubCredential | null = null;
+  private refresh: Promise<GithubCredential | null> | null = null;
+  private revision = 0;
+
+  constructor(private readonly file: string) {}
+
+  async load(): Promise<void> {
+    try {
+      const value = JSON.parse(await readFile(this.file, "utf8")) as GithubCredential;
+      if (validGithubToken(value.accessToken) && typeof value.clientId === "string")
+        this.credential = value;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+
+  current(): GithubCredential | null {
+    return this.credential;
+  }
+
+  async save(credential: GithubCredential): Promise<void> {
+    this.revision++;
+    this.credential = credential;
+    const temp = `${this.file}.${process.pid}.${Date.now()}.tmp`;
+    await writeFile(temp, JSON.stringify(credential), { mode: 0o600 });
+    await rename(temp, this.file);
+  }
+
+  async clear(): Promise<void> {
+    this.revision++;
+    this.credential = null;
+    await rm(this.file, { force: true });
+  }
+
+  async usableToken(): Promise<string | null> {
+    const current = this.credential;
+    if (!current) return null;
+    if (!current.expiresAt || current.expiresAt - Date.now() > 5 * 60_000)
+      return current.accessToken;
+    return (await this.refreshToken())?.accessToken ?? null;
+  }
+
+  private async refreshToken(): Promise<GithubCredential | null> {
+    if (this.refresh) return this.refresh;
+    this.refresh = (async () => {
+      const current = this.credential;
+      const revision = this.revision;
+      if (!current?.refreshToken) return null;
+      try {
+        const value = await githubForm<{
+          access_token?: string;
+          refresh_token?: string;
+          expires_in?: number;
+          scope?: string;
+          token_type?: string;
+        }>("https://github.com/login/oauth/access_token", {
+          client_id: current.clientId,
+          grant_type: "refresh_token",
+          refresh_token: current.refreshToken,
+        });
+        if (!validGithubToken(value.access_token))
+          throw new Error("GitHub did not return a refreshed access token");
+        const next: GithubCredential = {
+          accessToken: value.access_token,
+          refreshToken: value.refresh_token || current.refreshToken,
+          expiresAt: value.expires_in ? Date.now() + value.expires_in * 1000 : undefined,
+          clientId: current.clientId,
+          scope: value.scope,
+          tokenType: value.token_type,
+        };
+        if (revision !== this.revision) return null;
+        await this.save(next);
+        return next;
+      } catch (error) {
+        if (/invalid_grant/i.test(String(error))) await this.clear();
+        return null;
+      } finally {
+        this.refresh = null;
+      }
+    })();
+    return this.refresh;
+  }
 }
 
-function runGh(args: string[]): Promise<void> {
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn("gh", args, {
-      env: { ...process.env, GH_PROMPT_DISABLED: "1" },
-      stdio: ["ignore", "ignore", "pipe"],
-      windowsHide: true,
-    });
-    let stderr = "";
-    child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (chunk) => {
-      stderr += chunk;
-    });
-    child.on("error", reject);
-    child.on("close", (code) => {
-      if (code === 0) resolvePromise();
-      else reject(new Error(stderr.trim() || `gh ${args[0]} exited ${code}`));
-    });
-  });
-}
-
-async function finishGithubDeviceJob(job: GithubDeviceJob): Promise<void> {
-  const value = await githubForm<{ access_token?: string; error?: string }>(
+async function finishGithubDeviceJob(job: GithubDeviceJob, store: GithubAuthStore): Promise<void> {
+  const value = await githubForm<{
+    access_token?: string;
+    refresh_token?: string;
+    expires_in?: number;
+    scope?: string;
+    token_type?: string;
+  }>(
     "https://github.com/login/oauth/access_token",
     {
-      client_id: githubClientId(),
+      client_id: job.clientId,
       device_code: job.deviceCode,
       grant_type: "urn:ietf:params:oauth:grant-type:device_code",
     },
-  ).catch((error: unknown) => {
-    throw error;
+  );
+  if (job.cancelled || !githubDeviceJobs.has(job.id)) return;
+  if (!validGithubToken(value.access_token)) throw new Error("GitHub did not return an access token");
+  await store.save({
+    accessToken: value.access_token,
+    refreshToken: value.refresh_token,
+    expiresAt: value.expires_in ? Date.now() + value.expires_in * 1000 : undefined,
+    clientId: job.clientId,
+    scope: value.scope,
+    tokenType: value.token_type,
   });
-  if (!value.access_token) throw new Error("GitHub did not return an access token");
-  await runGhWithToken(value.access_token);
-  await runGh(["auth", "setup-git", "--hostname", "github.com"]).catch(() => undefined);
-  job.done = true;
-  githubDeviceJobs.delete(job.id);
 }
 
 const PROVIDER_CREDENTIAL_ENV: Partial<Record<RemoteProvider, string>> = {
@@ -216,6 +284,17 @@ const MIME: Record<string, string> = {
 
 const LOGIN_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI-IDE</title><style>
 :root{color-scheme:dark}body{margin:0;min-height:100vh;display:grid;place-items:center;background:hsl(240 0% 9%);color:#eee;font:14px/system-ui,-apple-system,Segoe UI,sans-serif}form{width:min(360px,calc(100vw - 32px));padding:24px;border:1px solid #ffffff1c;border-radius:16px;background:#ffffff08;box-shadow:0 24px 80px #0007}img{width:48px;height:48px}h1{margin:12px 0 4px;font-size:20px;font-weight:650}p{margin:0 0 18px;color:#aaa;line-height:1.45}input{box-sizing:border-box;width:100%;border:1px solid #ffffff24;border-radius:10px;background:#0003;color:#fff;padding:11px 12px;outline:none}input:focus{border-color:#7aa2ff}button{width:100%;margin-top:12px;border:0;border-radius:10px;background:#eef;color:#111;padding:11px 12px;font-weight:650;cursor:pointer}.local{background:transparent;color:#eef;border:1px solid #ffffff24}.error{min-height:18px;margin-top:10px;color:#ff8f8f;font-size:12px}</style></head><body><form method="post" action="/web/login"><img src="/monocode.png" alt=""><h1>AI-IDE</h1><p>Enter this server's access key. The key is printed in the server log on first start and stored in its private data directory.</p><input name="token" type="password" autocomplete="current-password" placeholder="Access key" required autofocus><button>Open AI-IDE</button><button class="local" type="button" id="local">Continue on this machine</button><div class="error"></div><script>if(location.search.includes('bad'))document.querySelector('.error').textContent='That access key did not match.';document.getElementById('local').addEventListener('click',async()=>{const r=await fetch('/web/login-local',{method:'POST'});if(r.ok)location.href=new URLSearchParams(location.search).get('next')||'/';else document.querySelector('.error').textContent='Local one-click sign-in is unavailable here; use the access key.'});document.querySelector('form').addEventListener('submit',async(e)=>{e.preventDefault();const token=new FormData(e.target).get('token');const r=await fetch('/web/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token})});location.href=r.ok?new URLSearchParams(location.search).get('next')||'/':'/login?bad=1'})</script></form></body></html>`;
+
+type WebBootstrap = {
+  homeDir: string;
+  defaultCwd: string;
+  machine: string;
+  project?: {
+    environmentId: string;
+    projectId: string;
+    cwd: string;
+  };
+};
 
 type EmbeddedHost = {
   store: HostStore;
@@ -309,8 +388,19 @@ async function accessToken(dataDir: string): Promise<{ token: string; generated:
   return { token, generated: true };
 }
 
+function githubCredentialTransportAllowed(machine: StoredMachine): boolean {
+  if (machine.id === "local" || machine.ssh) return true;
+  try {
+    const url = new URL(machine.endpoint);
+    if (url.protocol === "https:") return true;
+    return url.protocol === "http:" && loopbackSocketAddress(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
 function loopbackSocketAddress(address: string | undefined): boolean {
-  return address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1";
+  return address === "localhost" || address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1" || (address?.startsWith("127.") ?? false);
 }
 
 function cookies(request: IncomingMessage): Map<string, string> {
@@ -455,6 +545,7 @@ async function serveStatic(
   request: IncomingMessage,
   response: ServerResponse,
   root: string,
+  bootstrap: WebBootstrap,
 ): Promise<void> {
   const url = new URL(request.url ?? "/", "http://local");
   let pathname = decodeURIComponent(url.pathname);
@@ -489,6 +580,29 @@ async function serveStatic(
     "X-Content-Type-Options": "nosniff",
     "Cross-Origin-Resource-Policy": "same-origin",
   };
+  if (file.endsWith("index.html")) {
+    const html = (await readFile(file, "utf8")).replace(
+      "</head>",
+      `<script>window.__AI_ID_BOOTSTRAP__=${JSON.stringify(bootstrap).replace(/</g, "\\u003c")}</script></head>`,
+    );
+    const body = Buffer.from(html);
+    const encoding = request.headers["accept-encoding"] ?? "";
+    const encoded = encoding.includes("br")
+      ? ["br", brotliCompressSync(body, {
+          params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 },
+        })] as const
+      : encoding.includes("gzip")
+        ? ["gzip", gzipSync(body)] as const
+        : null;
+    response.writeHead(200, {
+      ...headers,
+      ...(encoded ? { "Content-Encoding": encoded[0] } : {}),
+      "Content-Length": encoded ? encoded[1].length : body.length,
+    });
+    if (request.method !== "HEAD") response.end(encoded ? encoded[1] : body);
+    else response.end();
+    return;
+  }
   const encoding = request.headers["accept-encoding"] ?? "";
   let selected = file;
   const compressedCandidates = [
@@ -535,6 +649,8 @@ export async function startWebServer(options: {
   }
   await mkdir(dataDir, { recursive: true, mode: 0o700 });
   const providerCredentials = await loadProviderCredentials(dataDir);
+  const githubAuth = new GithubAuthStore(join(dataDir, "github-auth.json"));
+  await githubAuth.load();
   const host = await embeddedHost(dataDir);
   const moduleDir = dirname(fileURLToPath(import.meta.url));
   const packageCandidates = [
@@ -548,9 +664,28 @@ export async function startWebServer(options: {
     hostPackages = await HostPackages.load(candidate);
     if (hostPackages) break;
   }
+  let bootstrapProject: WebBootstrap["project"];
+  try {
+    const opened = await host.engine.openProject(process.cwd());
+    bootstrapProject = {
+      environmentId: host.store.environmentId,
+      projectId: opened.id,
+      cwd: opened.cwd,
+    };
+  } catch {
+    // The server still starts when its launch directory cannot be a project.
+  }
   const connections = new WebConnections(dataDir, hostPackages);
   await connections.load();
   const device = await webDevice(host.store, dataDir);
+  const bootstrap: WebBootstrap = {
+    homeDir: homedir(),
+    defaultCwd: bootstrapProject
+      ? `remote://${bootstrapProject.environmentId}/${bootstrapProject.cwd.replace(/\\/g, "/").replace(/^\/+/, "")}`
+      : process.cwd(),
+    machine: hostname(),
+    ...(bootstrapProject ? { project: bootstrapProject } : {}),
+  };
   const self: StoredMachine = {
     id: "local",
     name: `${hostname()} (this machine)`,
@@ -621,25 +756,33 @@ export async function startWebServer(options: {
         connections.sshJob(String(args.jobId ?? "")).cancel();
         return null;
       case "git_github_connect_begin": {
+        const now = Date.now();
+        for (const [id, job] of githubDeviceJobs) {
+          if (job.expiresAt <= now) githubDeviceJobs.delete(id);
+        }
+        const clientId = githubClientId();
         const value = await githubForm<{
           device_code: string;
           user_code: string;
           verification_uri: string;
+          verification_uri_complete?: string;
           expires_in: number;
           interval: number;
         }>("https://github.com/login/device/code", {
-          client_id: githubClientId(),
+          client_id: clientId,
           scope: GITHUB_DEVICE_SCOPE,
         });
+        const intervalMs = Math.max(1, value.interval) * 1000;
         const job: GithubDeviceJob = {
           id: randomBytes(12).toString("base64url"),
+          clientId,
           deviceCode: value.device_code,
           userCode: value.user_code,
-          verificationUri: value.verification_uri,
-          expiresAt: Date.now() + value.expires_in * 1000,
-          intervalMs: Math.max(1, value.interval) * 1000,
-          nextPollAt: Date.now(),
-          done: false,
+          verificationUri: value.verification_uri_complete || value.verification_uri,
+          expiresAt: now + value.expires_in * 1000,
+          intervalMs,
+          nextPollAt: now + intervalMs,
+          cancelled: false,
         };
         githubDeviceJobs.set(job.id, job);
         return {
@@ -647,34 +790,72 @@ export async function startWebServer(options: {
           userCode: job.userCode,
           verificationUri: job.verificationUri,
           expiresAt: job.expiresAt,
+          intervalMs: job.intervalMs,
         };
       }
       case "git_github_connect_poll": {
         const job = githubDeviceJobs.get(String(args.jobId ?? ""));
         if (!job) throw new Error("GitHub sign-in is no longer active");
+        const pending = () => ({
+          status: "pending",
+          retryAfterMs: Math.max(250, job.nextPollAt - Date.now()),
+        });
         if (Date.now() > job.expiresAt) {
           githubDeviceJobs.delete(job.id);
           throw new Error("GitHub sign-in expired; start again");
         }
-        if (Date.now() < job.nextPollAt) return { status: "pending" };
+        if (Date.now() < job.nextPollAt) return pending();
         job.nextPollAt = Date.now() + job.intervalMs;
+        job.exchange ??= finishGithubDeviceJob(job, githubAuth);
         try {
-          await finishGithubDeviceJob(job);
+          await job.exchange;
+          githubDeviceJobs.delete(job.id);
           return { status: "connected" };
         } catch (error) {
+          job.exchange = undefined;
           const message = error instanceof Error ? error.message : String(error);
-          if (/authorization_pending/i.test(message)) return { status: "pending" };
+          if (/authorization_pending/i.test(message)) return pending();
           if (/slow_down/i.test(message)) {
             job.intervalMs += 5_000;
-            return { status: "pending" };
+            job.nextPollAt = Date.now() + job.intervalMs;
+            return pending();
           }
           githubDeviceJobs.delete(job.id);
           throw new Error(message);
         }
       }
       case "git_github_connect_cancel": {
+        const job = githubDeviceJobs.get(String(args.jobId ?? ""));
+        if (job) job.cancelled = true;
         githubDeviceJobs.delete(String(args.jobId ?? ""));
         return null;
+      }
+      case "git_github_disconnect": {
+        for (const [id, job] of githubDeviceJobs) {
+          job.cancelled = true;
+          githubDeviceJobs.delete(id);
+        }
+        await githubAuth.clear();
+        return null;
+      }
+      case "git_github_status": {
+        const base = await connections.request(self.id, "workspace.run", {
+          command,
+          args: {},
+        }) as { connected?: boolean; installed?: boolean; authenticated?: boolean };
+        const token = await githubAuth.usableToken();
+        if (!token)
+          return {
+            ...base,
+            oauthConfigured: Boolean(process.env.AI_ID_GITHUB_CLIENT_ID?.trim()),
+          };
+        return {
+          ...base,
+          connected: true,
+          authenticated: true,
+          oauth: true,
+          oauthConfigured: Boolean(process.env.AI_ID_GITHUB_CLIENT_ID?.trim()),
+        };
       }
       case "file_icons": {
         if (!Array.isArray(args.entries) || args.entries.length > 300) throw new Error("Invalid file icons request");
@@ -695,8 +876,9 @@ export async function startWebServer(options: {
         }));
       }
       case "home_dir":
-      case "default_cwd":
         return homedir();
+      case "default_cwd":
+        return bootstrap.defaultCwd;
       case "take_window_transfer":
         return null;
       case "harness_runtime_binary_paths":
@@ -765,9 +947,14 @@ export async function startWebServer(options: {
         if (!found) throw new Error("This project’s machine isn’t connected on this server.");
         machine = found;
       }
+      const githubToken = githubCredentialTransportAllowed(machine)
+        ? await githubAuth.usableToken()
+        : null;
       return connections.request(machine.id, "workspace.run", {
         command,
-        args: translated.value,
+        args: githubToken
+          ? { ...(translated.value as Record<string, unknown>), githubToken }
+          : translated.value,
       });
     }
 
@@ -852,7 +1039,7 @@ export async function startWebServer(options: {
           return;
         }
         if (url.pathname === "/web/bootstrap") {
-          sendJson(response, 200, { name: "AI-IDE", version, machine: hostname() });
+          sendJson(response, 200, { name: "AI-IDE", version, ...bootstrap });
           return;
         }
         if (url.pathname === "/web/events" && request.method === "GET") {
@@ -932,7 +1119,7 @@ export async function startWebServer(options: {
           response.writeHead(405).end();
           return;
         }
-        await serveStatic(request, response, distDir);
+        await serveStatic(request, response, distDir, bootstrap);
       } catch (error) {
         if (!response.headersSent)
           sendJson(response, 500, { error: error instanceof Error ? error.message : String(error) });

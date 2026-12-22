@@ -1,21 +1,41 @@
 import { execFile } from "node:child_process";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
+
+type GithubRequestAuth = { token: string };
+const githubRequestAuth = new AsyncLocalStorage<GithubRequestAuth>();
+
+export function withGithubToken<T>(token: string, run: () => Promise<T>): Promise<T> {
+  if (token.length < 20 || token.length > 4096 || /\s/.test(token))
+    return Promise.reject(new Error("Invalid GitHub request credential"));
+  return githubRequestAuth.run({ token }, run);
+}
 const MAX_BUFFER = 16 * 1024 * 1024;
 const MONOCODE_STAR_ENDPOINT = "/user/starred/hardbeat920/monocode";
 
 function ghEnv(): NodeJS.ProcessEnv {
-  return {
+  const env: NodeJS.ProcessEnv = {
     ...process.env,
     GIT_TERMINAL_PROMPT: "0",
     GH_PROMPT_DISABLED: "1",
     GH_PAGER: "cat",
     GIT_PAGER: "cat",
   };
+  const token = githubRequestAuth.getStore()?.token;
+  if (token) {
+    env.GH_TOKEN = token;
+    env.GITHUB_TOKEN = token;
+    const index = Number.parseInt(process.env.GIT_CONFIG_COUNT ?? "0", 10) || 0;
+    env.GIT_CONFIG_COUNT = String(index + 1);
+    env[`GIT_CONFIG_KEY_${index}`] = "http.https://github.com/.extraheader";
+    env[`GIT_CONFIG_VALUE_${index}`] = `AUTHORIZATION: bearer ${token}`;
+  }
+  return env;
 }
 
 function errorText(error: unknown): string {
