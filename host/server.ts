@@ -308,6 +308,7 @@ export function createHostServer(
                 "files.list",
                 "files.index",
                 "workspace.run",
+                "github.requestAuth",
                 "files.search",
                 "files.searchContent",
                 "files.create",

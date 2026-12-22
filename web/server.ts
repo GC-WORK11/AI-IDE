@@ -89,6 +89,8 @@ type GithubDeviceJob = {
 };
 
 const githubDeviceJobs = new Map<string, GithubDeviceJob>();
+let githubCliStatusCache: { connected?: boolean; installed?: boolean; authenticated?: boolean; checkedAt: number } | null = null;
+let githubCliStatusProbe: Promise<void> | null = null;
 const GITHUB_DEVICE_SCOPE = "repo read:org offline_access";
 
 function githubClientId(): string {
@@ -174,8 +176,13 @@ class GithubAuthStore {
         return false;
       }
       this.revision++;
+      try {
+        await rename(temp, this.file);
+      } catch (error) {
+        await rm(temp, { force: true });
+        throw error;
+      }
       this.credential = credential;
-      await rename(temp, this.file);
       return true;
     });
   }
@@ -254,7 +261,8 @@ async function finishGithubDeviceJob(job: GithubDeviceJob, store: GithubAuthStor
       grant_type: "urn:ietf:params:oauth:grant-type:device_code",
     },
   );
-  if (job.cancelled || !githubDeviceJobs.has(job.id)) return;
+  if (job.cancelled || !githubDeviceJobs.has(job.id))
+    throw new Error("cancelled: GitHub sign-in was cancelled");
   if (!validGithubToken(value.access_token)) throw new Error("GitHub did not return an access token");
   const saved = await store.save({
     accessToken: value.access_token,
@@ -436,6 +444,25 @@ function githubCredentialTransportAllowed(machine: StoredMachine): boolean {
   }
 }
 
+const githubRequestAuthCapabilities = new Map<string, boolean>();
+
+async function supportsGithubRequestAuth(
+  connections: WebConnections,
+  machine: StoredMachine,
+): Promise<boolean> {
+  if (machine.id === "local") return true;
+  const cached = githubRequestAuthCapabilities.get(machine.id);
+  if (cached !== undefined) return cached;
+  const descriptor = await connections.request<{ capabilities?: unknown }>(
+    machine.id,
+    "environment.describe",
+    {},
+  );
+  const supported = Array.isArray(descriptor.capabilities) && descriptor.capabilities.includes("github.requestAuth");
+  if (supported) githubRequestAuthCapabilities.set(machine.id, true);
+  return supported;
+}
+
 function loopbackSocketAddress(address: string | undefined): boolean {
   return address === "localhost" || address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1" || (address?.startsWith("127.") ?? false);
 }
@@ -560,6 +587,15 @@ const REMOTE_INVOKE_COMMANDS = new Set([
   "remote_ssh_cancel",
 ]);
 
+function githubCredentialCommand(command: unknown): boolean {
+  return (
+    typeof command === "string" &&
+    (command.startsWith("git_github_") ||
+      command.startsWith("github_monocode_") ||
+      ["clone_repo", "git_push", "git_pull", "git_sync", "git_pr_status", "git_pr_create"].includes(command))
+  );
+}
+
 const HOST_WORKSPACE_DIRECT_COMMANDS = new Set([
   "clone_repo",
   "git_github_status",
@@ -577,6 +613,13 @@ const HOST_WORKSPACE_DIRECT_COMMANDS = new Set([
   "github_monocode_star_status",
   "github_star_monocode",
 ]);
+
+const indexHtmlCache = new Map<string, {
+  key: string;
+  body: Buffer;
+  br: Buffer;
+  gzip: Buffer;
+}>();
 
 async function serveStatic(
   request: IncomingMessage,
@@ -618,25 +661,37 @@ async function serveStatic(
     "Cross-Origin-Resource-Policy": "same-origin",
   };
   if (file.endsWith("index.html")) {
-    const html = (await readFile(file, "utf8")).replace(
-      "</head>",
-      `<script>window.__AI_ID_BOOTSTRAP__=${JSON.stringify(bootstrap).replace(/</g, "\\u003c")}</script></head>`,
-    );
-    const body = Buffer.from(html);
+    const cacheKey = `${file}:${info.mtimeMs}:${JSON.stringify(bootstrap)}`;
+    let cached = indexHtmlCache.get(file);
+    if (cached?.key !== cacheKey) {
+      const html = (await readFile(file, "utf8")).replace(
+        "</head>",
+        `<script>window.__AI_ID_BOOTSTRAP__=${JSON.stringify(bootstrap).replace(/</g, "\\u003c")}</script></head>`,
+      );
+      const body = Buffer.from(html);
+      cached = {
+        key: cacheKey,
+        body,
+        br: brotliCompressSync(body, {
+          params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 },
+        }),
+        gzip: gzipSync(body),
+      };
+      indexHtmlCache.clear();
+      indexHtmlCache.set(file, cached);
+    }
     const encoding = request.headers["accept-encoding"] ?? "";
     const encoded = encoding.includes("br")
-      ? ["br", brotliCompressSync(body, {
-          params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 },
-        })] as const
+      ? ["br", cached.br] as const
       : encoding.includes("gzip")
-        ? ["gzip", gzipSync(body)] as const
+        ? ["gzip", cached.gzip] as const
         : null;
     response.writeHead(200, {
       ...headers,
       ...(encoded ? { "Content-Encoding": encoded[0] } : {}),
-      "Content-Length": encoded ? encoded[1].length : body.length,
+      "Content-Length": encoded ? encoded[1].length : cached.body.length,
     });
-    if (request.method !== "HEAD") response.end(encoded ? encoded[1] : body);
+    if (request.method !== "HEAD") response.end(encoded ? encoded[1] : cached.body);
     else response.end();
     return;
   }
@@ -780,16 +835,20 @@ export async function startWebServer(options: {
         ) {
           const envelope = { ...(params as Record<string, unknown>) };
           if (
+            githubCredentialCommand(envelope.command) &&
             envelope.args &&
             typeof envelope.args === "object" &&
             !Array.isArray(envelope.args)
           ) {
             const token = await githubAuth.usableToken();
-            if (token)
+            if (token) {
+              if (!(await supportsGithubRequestAuth(connections, machine)))
+                throw new Error("Upgrade this machine's AI-IDE host to use browser GitHub sign-in.");
               envelope.args = {
                 ...(envelope.args as Record<string, unknown>),
                 githubToken: token,
               };
+            }
           }
           params = envelope;
         }
@@ -903,21 +962,37 @@ export async function startWebServer(options: {
         return null;
       }
       case "git_github_status": {
-        const base = await connections.request(self.id, "workspace.run", {
-          command,
-          args: {},
-        }) as { connected?: boolean; installed?: boolean; authenticated?: boolean };
+        const probeCli = async () => {
+          const base = await connections.request(self.id, "workspace.run", {
+            command,
+            args: {},
+          }) as { connected?: boolean; installed?: boolean; authenticated?: boolean };
+          githubCliStatusCache = { ...base, checkedAt: Date.now() };
+        };
         const token = await githubAuth.usableToken();
-        if (!token)
+        if (token) {
+          if (!githubCliStatusCache || Date.now() - githubCliStatusCache.checkedAt > 30_000) {
+            githubCliStatusProbe ??= probeCli()
+              .catch(() => undefined)
+              .finally(() => {
+                githubCliStatusProbe = null;
+              });
+          }
           return {
-            ...base,
+            ...(githubCliStatusCache ?? {}),
+            connected: true,
+            authenticated: true,
+            oauth: true,
             oauthConfigured: Boolean(process.env.AI_ID_GITHUB_CLIENT_ID?.trim()),
           };
+        }
+        await (githubCliStatusProbe ??= probeCli()
+          .catch(() => undefined)
+          .finally(() => {
+            githubCliStatusProbe = null;
+          }));
         return {
-          ...base,
-          connected: true,
-          authenticated: true,
-          oauth: true,
+          ...(githubCliStatusCache ?? {}),
           oauthConfigured: Boolean(process.env.AI_ID_GITHUB_CLIENT_ID?.trim()),
         };
       }
@@ -1011,9 +1086,12 @@ export async function startWebServer(options: {
         if (!found) throw new Error("This project’s machine isn’t connected on this server.");
         machine = found;
       }
-      const githubToken = githubCredentialTransportAllowed(machine)
-        ? await githubAuth.usableToken()
-        : null;
+      let githubToken: string | null = null;
+      if (githubCredentialCommand(command) && githubCredentialTransportAllowed(machine)) {
+        githubToken = await githubAuth.usableToken();
+        if (githubToken && !(await supportsGithubRequestAuth(connections, machine)))
+          throw new Error("Upgrade this machine's AI-IDE host to use browser GitHub sign-in.");
+      }
       return connections.request(machine.id, "workspace.run", {
         command,
         args: githubToken

@@ -28,7 +28,7 @@ function baseGithubEnv(): NodeJS.ProcessEnv {
   };
 }
 
-function ghEnv(): NodeJS.ProcessEnv {
+export function githubGhEnv(): NodeJS.ProcessEnv {
   const env = baseGithubEnv();
   const token = githubRequestAuth.getStore()?.token;
   if (token) {
@@ -38,7 +38,7 @@ function ghEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-function gitEnv(): NodeJS.ProcessEnv {
+export function githubGitEnv(): NodeJS.ProcessEnv {
   const env = baseGithubEnv();
   const token = githubRequestAuth.getStore()?.token;
   if (token) {
@@ -62,7 +62,7 @@ export async function gh(root: string, args: string[], allowEmpty = false): Prom
   try {
     const { stdout } = await exec("gh", args, {
       cwd: root,
-      env: ghEnv(),
+      env: githubGhEnv(),
       timeout: 30_000,
       maxBuffer: MAX_BUFFER,
     });
@@ -78,7 +78,7 @@ export async function git(root: string, args: string[], allowEmpty = false): Pro
   try {
     const { stdout } = await exec("git", args, {
       cwd: root,
-      env: gitEnv(),
+      env: githubGitEnv(),
       timeout: 30_000,
       maxBuffer: MAX_BUFFER,
     });
@@ -115,14 +115,14 @@ export function githubAvatarUrl(login: string): string {
 
 export async function githubStatus(): Promise<{ connected: boolean; installed: boolean; authenticated: boolean }> {
   try {
-    await exec("gh", ["--version"], { env: ghEnv(), timeout: 5_000 });
+    await exec("gh", ["--version"], { env: githubGhEnv(), timeout: 5_000 });
   } catch {
     return { connected: false, installed: false, authenticated: false };
   }
   const authenticated = await exec(
     "gh",
     ["auth", "status", "--active", "--hostname", "github.com"],
-    { env: ghEnv(), timeout: 10_000 },
+    { env: githubGhEnv(), timeout: 10_000 },
   ).then(() => true).catch(() => false);
   return { connected: authenticated, installed: true, authenticated };
 }
@@ -798,7 +798,7 @@ export async function cloneRepo(urlValue: unknown, parent: string): Promise<stri
     throw new Error("Enter an https, ssh, or git URL");
   const destination = join(parent, gitUrlName(url));
   await exec("git", ["clone", "--", url, destination], {
-    env: ghEnv(),
+    env: githubGitEnv(),
     timeout: 10 * 60_000,
     maxBuffer: MAX_BUFFER,
   }).catch((error) => {

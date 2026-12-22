@@ -12,6 +12,7 @@ import {
   rm,
   stat,
 } from "node:fs/promises";
+import { githubGhEnv, githubGitEnv } from "./github";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { randomBytes } from "node:crypto";
 import type {
@@ -69,7 +70,7 @@ async function git(root: string, args: string[], maxBuffer = 4 * 1024 * 1024) {
       timeout: 10_000,
       maxBuffer,
       encoding: "utf8",
-      env: { ...process.env, LC_ALL: "C" },
+      env: { ...githubGitEnv(), LC_ALL: "C" },
     })
   ).stdout;
 }
@@ -83,6 +84,7 @@ function gitWithInput(
     const child = spawn("git", ["-c", "core.pager=cat", ...args], {
       cwd: root,
       stdio: ["pipe", "pipe", "pipe"],
+      env: { ...githubGitEnv(), LC_ALL: "C" },
     });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
@@ -858,11 +860,7 @@ export async function hostGitAction(
         cwd: root,
         timeout: 30_000,
         maxBuffer: 1024 * 1024,
-        env: {
-          ...process.env,
-          GH_PROMPT_DISABLED: "1",
-          GIT_TERMINAL_PROMPT: "0",
-        },
+        env: githubGhEnv(),
       });
       return output.stdout.trim();
     }

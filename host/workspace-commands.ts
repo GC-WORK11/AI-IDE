@@ -586,7 +586,7 @@ export class WorkspaceCommands {
       timeout: 30_000,
       maxBuffer: 4 * 1024 * 1024,
       encoding: "utf8",
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...env },
+      env: { ...github.githubGitEnv(), ...env },
     })).stdout;
   }
 
@@ -684,7 +684,7 @@ export class WorkspaceCommands {
       timeout: 30_000,
       maxBuffer: 1024 * 1024,
       encoding: "utf8",
-      env: { ...process.env, GH_PROMPT_DISABLED: "1", GIT_TERMINAL_PROMPT: "0" },
+      env: github.githubGhEnv(),
     })).stdout.trim();
   }
 

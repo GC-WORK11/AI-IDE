@@ -1434,7 +1434,8 @@ function GithubSettings() {
         if (cancelled) return;
         setConnecting(false);
         setConnect(null);
-        setError(err instanceof Error ? err.message : String(err));
+        const message = err instanceof Error ? err.message : String(err);
+        if (!/cancelled/i.test(message)) setError(message);
       }
     };
     timer = setTimeout(() => void poll(), connect.intervalMs ?? 5_000);
@@ -1475,7 +1476,9 @@ function GithubSettings() {
   }, [checkStatus]);
 
   const description = status?.connected
-    ? "GitHub CLI is installed and authenticated. AI-IDE uses it for GitHub inbox items."
+    ? status.oauth
+      ? "GitHub is connected through AI-IDE browser sign-in. GitHub CLI operations can also use an existing gh login."
+      : "GitHub CLI is installed and authenticated. AI-IDE uses it for GitHub inbox items."
     : status?.installed
       ? "Connect with GitHub's device sign-in, or run gh auth login in a terminal, then check again."
       : "Install GitHub CLI from cli.github.com, run gh auth login in a terminal, then check again.";
