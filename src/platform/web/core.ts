@@ -466,6 +466,12 @@ async function webInvoke<T>(command: string, args?: InvokeArgs): Promise<T> {
   });
 }
 
+// Terminal input must reach the host in the exact order the user produced
+// it. Concurrent fetches have no cross-request ordering, so every pty
+// mutation chains onto the previous one: at most one is ever in flight,
+// and same-tick bursts still collapse into a single batch upstream.
+let ptyChain: Promise<unknown> = Promise.resolve();
+
 export async function invoke<T>(
   command: string,
   args?: InvokeArgs,
@@ -473,6 +479,11 @@ export async function invoke<T>(
 ): Promise<T> {
   const local = localCommand(command, args ?? {});
   if (local.handled) return local.value as T;
+  if (/^pty_(write|resize|spawn|kill|kill_all|status)$/.test(command)) {
+    const run = ptyChain.then(() => webInvoke<T>(command, args ?? {}));
+    ptyChain = run.catch(() => undefined);
+    return run;
+  }
   return webInvoke<T>(command, args ?? {});
 }
 

@@ -15,6 +15,7 @@ type PtyEntry = {
   queue?: Promise<void>;
   shellPid?: number;
   stderrTail: string;
+  fgWaiters: Array<(pgid: number) => void>;
 };
 
 const FRAME_DATA = 0;
@@ -34,6 +35,20 @@ function frame(kind: number, payload: Buffer): Buffer {
 let pythonPath: string | null | undefined;
 
 /** Resolves a python3 interpreter once, or null when none exists. */
+function processName(pgid: number): string | null {
+  try {
+    return readFileSync(`/proc/${pgid}/comm`, "utf8").trim() || null;
+  } catch {
+    try {
+      const out = spawnSync("ps", ["-o", "comm=", "-p", String(pgid)], { encoding: "utf8" });
+      const name = (out.stdout ?? "").trim().split("\n")[0]?.trim();
+      return name || null;
+    } catch {
+      return null;
+    }
+  }
+}
+
 export function resolvePython(): string | null {
   if (pythonPath !== undefined) return pythonPath;
   for (const candidate of ["python3", "python"]) {
@@ -102,15 +117,20 @@ export class PtyManager {
       [helper, String(Math.max(1, cols | 0)), String(Math.max(1, rows | 0)), cwd || "/"],
       { stdio: ["pipe", "pipe", "pipe"], detached: true },
     );
-    const entry: PtyEntry = { child, exited: false, stderrTail: "" };
+    const entry: PtyEntry = { child, exited: false, stderrTail: "", fgWaiters: [] };
     this.terminals.set(id, entry);
     // Data and exit are only emitted while this exact entry is the live one
     // for its id, so a stale helper can never contaminate a respawn.
     const live = () => this.terminals.get(id) === entry && !entry.exited;
     child.stderr.on("data", (chunk: Buffer) => {
       entry.stderrTail = (entry.stderrTail + chunk.toString("utf8")).slice(-4096);
-      const match = entry.stderrTail.match(/PID (\d+)/);
-      if (match) entry.shellPid = Number(match[1]);
+      const pidMatch = entry.stderrTail.match(/PID (\d+)/);
+      if (pidMatch) entry.shellPid = Number(pidMatch[1]);
+      for (const fgMatch of entry.stderrTail.matchAll(/FG (\d+)/g)) {
+        const waiter = entry.fgWaiters.shift();
+        if (waiter) waiter(Number(fgMatch[1]));
+      }
+      if (!entry.fgWaiters.length) entry.stderrTail = entry.stderrTail.replace(/FG \d+\n/g, "");
     });
     child.stdout.on("data", (chunk: Buffer) => {
       if (live()) this.emit("pty-data", { id, data: chunk.toString("base64") });
@@ -170,27 +190,22 @@ export class PtyManager {
     );
   }
 
-  status(id: string): { foreground: string | null } {
+  async status(id: string): Promise<{ foreground: string | null }> {
     const entry = this.terminals.get(id);
     if (!entry?.shellPid) return { foreground: null };
-    // Linux /proc: the shell's controlling-terminal foreground process group
-    // is field 8 after the closing parenthesis of comm in stat. When it is
-    // the shell's own group the terminal sits at a prompt (null); anything
-    // else is a running command the user probably does not want to lose.
-    try {
-      const stat = readFileSync(`/proc/${entry.shellPid}/stat`, "utf8");
-      const close = stat.lastIndexOf(")");
-      if (close < 0) return { foreground: null };
-      const fields = stat.slice(close + 2).split(" ");
-      // fields[0] is state (field 3); tpgid is field 8 → index 5.
-      const pgrp = Number(fields[2]);
-      const tpgid = Number(fields[5]);
-      if (!tpgid || tpgid === pgrp) return { foreground: null };
-      const comm = readFileSync(`/proc/${tpgid}/comm`, "utf8").trim();
-      return { foreground: comm || null };
-    } catch {
-      return { foreground: null };
-    }
+    // Type-2 frames ask the helper for the terminal's actual foreground
+    // process group — TIOCGPGRP semantics on any unix, no /proc dependency.
+    const pgid = await new Promise<number>((resolve) => {
+      const timer = setTimeout(() => resolve(0), 500);
+      timer.unref?.();
+      entry.fgWaiters.push((value) => {
+        clearTimeout(timer);
+        resolve(value);
+      });
+      this.enqueue(id, [frame(2, Buffer.alloc(0))]);
+    });
+    if (!pgid || pgid === entry.shellPid) return { foreground: null };
+    return { foreground: processName(pgid) };
   }
 
   kill(id: string): void {

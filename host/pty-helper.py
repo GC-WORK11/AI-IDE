@@ -3,6 +3,7 @@
 Framed input on stdin: [type][length hi][length lo][payload]
   type 0 — bytes written to the pty master (terminal input)
   type 1 — resize; payload is four bytes rows-hi rows-lo cols-hi cols-lo
+  type 2 — foreground query; answered on stderr as "FG <pgid>"
 Raw pty output is written to stdout. The helper exits with the shell's exit
 code, or when stdin closes. Unix only; the host never spawns it on Windows.
 """
@@ -64,33 +65,42 @@ def main() -> int:
             return True
         return False
 
+    def foreground_group() -> int:
+        try:
+            return os.tcgetpgrp(master)
+        except OSError:
+            return 0
+
+    def kill_session(kind: int) -> None:
+        # forkpty makes the shell a session leader with pgid == pid, but jobs
+        # it runs sit in their own foreground/background groups of the same
+        # session, so the foreground group must be signaled explicitly.
+        groups = {pid}
+        fg = foreground_group()
+        if fg:
+            groups.add(fg)
+        for group in groups:
+            try:
+                os.killpg(group, kind)
+            except OSError:
+                try:
+                    os.kill(group, kind)
+                except OSError:
+                    pass
+
     terminating = [False]
 
     def escalate(*_args) -> None:
-        # The shell ignored SIGHUP: kill its whole session group. When the
-        # session leader dies the kernel also SIGHUPs the foreground job.
-        try:
-            os.killpg(pid, signal.SIGKILL)
-        except OSError:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except OSError:
-                pass
+        # Nothing ignores SIGKILL; when the session leader dies the kernel
+        # also SIGHUPs whatever still holds the terminal.
+        kill_session(signal.SIGKILL)
         os._exit(1)
 
     def terminate(*_args) -> None:
         if terminating[0]:
             return
         terminating[0] = True
-        # forkpty makes the shell a session leader, so its process group id
-        # is its pid and group delivery reaches the jobs it started too.
-        try:
-            os.killpg(pid, signal.SIGHUP)
-        except OSError:
-            try:
-                os.kill(pid, signal.SIGHUP)
-            except OSError:
-                pass
+        kill_session(signal.SIGHUP)
         signal.signal(signal.SIGALRM, escalate)
         signal.alarm(1)
 
@@ -102,17 +112,40 @@ def main() -> int:
     os.set_blocking(stdin, False)
     os.set_blocking(master, False)
     frame = bytearray()
+    pending_in = bytearray()
     master_open = True
     stdin_open = True
 
-    while master_open and (stdin_open or frame):
-        watchers = [master]
-        if stdin_open:
-            watchers.append(stdin)
+    def write_stdout(chunk: bytes) -> bool:
+        # stdout stays blocking: the host drains it continuously, and a
+        # blocking write never drops bytes the way a partial one would.
         try:
-            readable, _, _ = select.select(watchers, [], [], 0.25)
+            view = memoryview(chunk)
+            while view:
+                written = os.write(stdout, view)
+                view = view[written:]
+            return True
+        except OSError:
+            return False
+
+    while master_open:
+        readers = [master]
+        if stdin_open:
+            readers.append(stdin)
+        writers = [master] if pending_in else []
+        try:
+            readable, writable, _ = select.select(readers, writers, [], 0.25)
         except InterruptedError:
             continue
+        if master in writable and pending_in:
+            try:
+                written = os.write(master, bytes(pending_in))
+                del pending_in[:written]
+            except (BlockingIOError, InterruptedError):
+                pass
+            except OSError:
+                master_open = False
+                break
         for fd in readable:
             if fd == master:
                 try:
@@ -120,9 +153,7 @@ def main() -> int:
                 except OSError:
                     chunk = b""
                 if chunk:
-                    try:
-                        os.write(stdout, chunk)
-                    except OSError:
+                    if not write_stdout(chunk):
                         master_open = False
                         break
                 else:
@@ -136,6 +167,9 @@ def main() -> int:
                     frame.extend(chunk)
                 else:
                     stdin_open = False
+        # Input is never written synchronously here: it joins pending_in and
+        # leaves through the writable side of the same select loop, so a full
+        # pty input buffer can never stop output from draining (no deadlock).
         while len(frame) >= 3:
             size = (frame[1] << 8) | frame[2]
             if len(frame) < 3 + size:
@@ -144,19 +178,14 @@ def main() -> int:
             payload = bytes(frame[3 : 3 + size])
             del frame[: 3 + size]
             if kind == 0:
-                view = memoryview(payload)
-                while view:
-                    try:
-                        written = os.write(master, view)
-                    except BlockingIOError:
-                        select.select([], [master], [], 0.25)
-                        continue
-                    except OSError:
-                        master_open = False
-                        break
-                    view = view[written:]
+                pending_in.extend(payload)
             elif kind == 1 and len(payload) == 4:
                 resize((payload[0] << 8) | payload[1], (payload[2] << 8) | payload[3])
+            elif kind == 2:
+                sys.stderr.write(f"FG {foreground_group()}\n")
+                sys.stderr.flush()
+        if not stdin_open and not frame and not pending_in:
+            break
         if reap():
             # Drain whatever the shell printed on its way out, then stop.
             while True:
@@ -166,9 +195,7 @@ def main() -> int:
                     break
                 if not chunk:
                     break
-                try:
-                    os.write(stdout, chunk)
-                except OSError:
+                if not write_stdout(chunk):
                     break
             break
 

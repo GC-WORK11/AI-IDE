@@ -22,7 +22,7 @@ function data(events: { event: string; payload: any }[], id: string): string {
 
 async function waitFor(check: () => boolean, ms = 8_000): Promise<void> {
   const start = Date.now();
-  while (!check()) {
+  while (!(await check())) {
     if (Date.now() - start > ms) throw new Error("Timed out waiting for terminal");
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
@@ -71,7 +71,7 @@ describe.skipIf(!python)("pty manager", () => {
     const { events, emit } = collect();
     const manager = new PtyManager(emit);
     await manager.spawn("t4", "/tmp", 80, 24);
-    expect(manager.status("t4")).toEqual({ foreground: null });
+    expect(await manager.status("t4")).toEqual({ foreground: null });
     manager.write("t4", "sleep 60\n");
     manager.kill("t4");
     // A second kill and writes after kill are silent no-ops.
@@ -85,30 +85,43 @@ describe.skipIf(!python)("pty manager", () => {
     const { emit } = collect();
     const manager = new PtyManager(emit);
     await manager.spawn("tf", "/tmp", 80, 24);
-    expect(manager.status("tf")).toEqual({ foreground: null });
+    expect(await manager.status("tf")).toEqual({ foreground: null });
     manager.write("tf", "sleep 30\n");
-    await waitFor(() => manager.status("tf").foreground === "sleep", 5_000).catch(
-      () => undefined,
-    );
-    if (process.platform === "linux") {
-      // The shell needs a moment to fork the command; allow prompt states on
-      // fast machines but require eventual detection once it is running.
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      expect(manager.status("tf").foreground).toBe("sleep");
-    }
+    // The shell needs a moment to fork the command and claim the terminal.
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    expect((await manager.status("tf")).foreground).toBe("sleep");
+    expect(await manager.status("missing")).toEqual({ foreground: null });
     manager.killAll();
   });
 
-  it("writes large pastes in order without corruption", async () => {
-    const { events, emit } = collect();
+  it("delivers large pastes byte-exact through backpressure", async () => {
+    const { emit } = collect();
     const manager = new PtyManager(emit);
     await manager.spawn("tl", "/tmp", 200, 24);
-    // A paste larger than one frame exercises chunking and the helper's
-    // partial-write loop: the exact byte stream must survive in order.
-    const big = "A".repeat(200_000);
-    manager.write("tl", `printf '%s' "${"B".repeat(1000)}" > /tmp/pty-large-test\n`);
-    manager.write("tl", big.slice(0, 10) + "\n");
-    await waitFor(() => data(events, "tl").includes("BBBB"), 8_000);
+    // 200 KiB through cat exercises frame chunking, the helper's multiplexed
+    // input queue, and master-write backpressure: every byte must land in
+    // the file in order or the checksum diverges.
+    const crypto = await import("node:crypto");
+    // Canonical-mode lines cap at the tty's 4 KiB line buffer, exactly like
+    // a real paste — so the payload wraps at 76 chars as pasted text does.
+    const raw = crypto.randomBytes(150_000).toString("base64");
+    const big = raw.match(/.{1,76}/g)!.join("\n") + "\n";
+    const expected = crypto.createHash("sha256").update(big).digest("hex");
+    const target = `/tmp/pty-paste-${process.pid}`;
+    // head -c terminates after an exact byte count, so the paste needs no
+    // EOF control-character games in canonical mode.
+    manager.write("tl", `head -c ${big.length} > ${target}\n`);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    manager.write("tl", big);
+    await waitFor(async () => {
+      try {
+        const { readFileSync } = await import("node:fs");
+        const written = readFileSync(target, "utf8");
+        return crypto.createHash("sha256").update(written).digest("hex") === expected;
+      } catch {
+        return false;
+      }
+    }, 10_000);
     manager.killAll();
   });
 
