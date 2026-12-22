@@ -5,7 +5,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { AgentTranscript } from "./AgentTranscript";
+import { lazySurface } from "../../../shared/ui/lazySurface";
 import { useSessionSnapshot } from "../model/sessionStateStore";
 import { TranscriptFind } from "./TranscriptFind";
 import {
@@ -26,6 +26,11 @@ import {
   loadNotesEnabled,
   subscribeNotesEnabled,
 } from "../../settings/model/settings";
+
+const AgentTranscript = lazySurface(async () => {
+  const module = await import("./AgentTranscript");
+  return { default: module.AgentTranscript };
+});
 
 /**
  * One orchestration worker, watched from its lead's workspace.

@@ -60,6 +60,7 @@ const cache = resolve("build/host-runtime-cache");
 await mkdir(output, { recursive: true });
 await mkdir(cache, { recursive: true });
 const { version } = JSON.parse(await readFile("package.json", "utf8"));
+const artifacts = {};
 for (const target of targets) {
   if (!(target in runtimes))
     throw new Error(`Unsupported host target: ${target}`);
@@ -158,5 +159,10 @@ for (const target of targets) {
     .update(await readFile(join(output, filename)))
     .digest("hex");
   await writeFile(join(output, `${filename}.sha256`), `${hash}  ${filename}\n`);
+  artifacts[target] = { file: filename, sha256: hash };
   console.log(`${filename} (${version}, Node ${nodeVersion})`);
 }
+await writeFile(
+  join(output, "host-packages.json"),
+  `${JSON.stringify({ version, nodeVersion, artifacts }, null, 2)}\n`,
+);

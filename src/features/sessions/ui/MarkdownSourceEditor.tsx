@@ -1,5 +1,5 @@
 import { Fragment, type Ref } from "react";
-import { MarkdownSourceHighlight } from "./AgentMarkdown";
+import { MarkdownSourceHighlight } from "./markdownSourceHighlight";
 
 /** Editable markdown source with highlighting and an optional line-number gutter. */
 export function MarkdownSourceEditor({

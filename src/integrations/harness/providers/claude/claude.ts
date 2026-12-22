@@ -176,6 +176,7 @@ type Live = {
   pendingAssistantBoundary: boolean;
   manualCompaction: boolean;
   compactionConfirmed: boolean;
+  reportedTurnError: string | null;
 };
 
 type Resume = {
@@ -513,6 +514,7 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     pendingAssistantBoundary: false,
     manualCompaction: false,
     compactionConfirmed: false,
+    reportedTurnError: null,
   };
   liveRef.current = live;
 
@@ -595,6 +597,7 @@ async function runTurn(live: Live, input: SendTurnInput): Promise<void> {
   live.backgroundKey = "";
   live.taskNotes = [];
   live.turnResultSeen = false;
+  live.reportedTurnError = null;
 
   const turnPromise = new Promise<void>((resolve, reject) => {
     live.turnDone = resolve;
@@ -833,6 +836,10 @@ function handleAssistant(live: Live, rec: Record<string, unknown>): void {
     live.emittedAssistant = joinStreamText(live.emittedAssistant, extra);
     live.onEvent({ type: "message.delta", text: extra });
   }
+  if (rec.is_api_error_message === true && snapshot) {
+    live.reportedTurnError = snapshot;
+    live.onEvent({ type: "session.error", message: snapshot });
+  }
 
   for (const use of assistantToolUses(rec)) {
     const streamed = live.toolsById.get(use.id);
@@ -985,7 +992,12 @@ function handleResult(live: Live, rec: Record<string, unknown>): void {
   if (metrics) live.onEvent({ type: "turn.metrics", ...metrics });
 
   const result = turnStatusFromResult(rec);
-  if (result.status === "failed" && result.error && !live.cancelled) {
+  if (
+    result.status === "failed" &&
+    result.error &&
+    !live.cancelled &&
+    live.reportedTurnError !== result.error
+  ) {
     live.onEvent({ type: "session.error", message: result.error });
   }
   // A refused window can still fall back to another model, so only a turn
@@ -1585,6 +1597,7 @@ function finishBackgroundTask(live: Live, taskId: string): void {
 function noteClaudeTurnStarted(live: Live): void {
   if (!live.activeTurn || !live.turnResultSeen) return;
   live.turnResultSeen = false;
+  live.reportedTurnError = null;
   // A new message, not more of the last one: its snapshot must not be
   // compared against what the earlier turn streamed.
   live.emittedAssistant = "";

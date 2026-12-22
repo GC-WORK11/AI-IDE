@@ -111,7 +111,7 @@ export function UsageProviderChip({
   onAddAccount?: (label: string) => Promise<ProviderAccount>;
   onManageAccounts?: () => void;
   onConsumeReset?: (creditId?: string) => Promise<CodexRateLimitResetOutcome>;
-  onReconnect?: () => Promise<void>;
+  onReconnect?: (credential?: string) => Promise<void>;
   /** `composer` matches the quiet tool buttons under a Mono's composer. */
   variant?: UsageChipVariant;
 }) {
@@ -230,12 +230,12 @@ export function UsageProviderChip({
     }
   };
 
-  const reconnect = async () => {
+  const reconnect = async (credential?: string) => {
     if (!onReconnect) return;
     setReconnectState("running");
     setReconnectError(null);
     try {
-      await onReconnect();
+      await (credential === undefined ? onReconnect() : onReconnect(credential));
       setReconnectState("complete");
     } catch (error) {
       setReconnectError(
@@ -360,7 +360,7 @@ export function UsageProviderChip({
                 harness={limits.provider}
                 state={reconnectState}
                 error={reconnectError}
-                onSignIn={() => void reconnect()}
+                onSignIn={(credential) => void reconnect(credential)}
               />
             </>
           ) : (

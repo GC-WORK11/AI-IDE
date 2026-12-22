@@ -51,6 +51,7 @@ describe("harness login", () => {
       ),
     ).toBe(true);
     expect(isHarnessAuthError("Claude sign-in expired")).toBe(true);
+    expect(isHarnessAuthError("Invalid API key · Fix external API key")).toBe(true);
     expect(isHarnessAuthError("Provider request timed out")).toBe(false);
   });
 

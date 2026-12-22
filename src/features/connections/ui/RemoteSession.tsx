@@ -22,6 +22,11 @@ import type { Worktree } from "../../source-control/model/worktrees";
 import { useProjectBranchesState } from "../../source-control/hooks/useProjectBranches";
 import { registerRemoteSessionActions } from "../model/remoteSessionActions";
 import {
+  latestTurnNeedsHarnessLogin,
+  supportsHarnessLogin,
+} from "../../../integrations/harness/core/authSupport";
+import { ProviderSignInDialog } from "../../sessions/ui/ProviderSignInDialog";
+import {
   clearPendingRemoteCommand,
   loadRemoteSession,
   OPEN_CONNECTIONS_EVENT,
@@ -202,6 +207,7 @@ function ConnectedRemoteSession({
   );
   const [online, setOnline] = useState(false);
   const [error, setError] = useState("");
+  const [dismissedAuthKey, setDismissedAuthKey] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState(() => remoteSessionFor(shell.id));
   const boundSession = useRef(sessionId);
   const bindingVersion = useRef(0);
@@ -306,7 +312,7 @@ function ConnectedRemoteSession({
   const executionCwd = hostSession?.cwd ?? selectedCwd;
   const { branches } = useProjectBranchesState(
     remotePath(machine.environmentId, executionCwd),
-    online,
+    online && visible,
   );
   const activeSessionId = hostSession?.id ?? sessionId;
   const hasHostBlock = (commandId: string) =>
@@ -419,7 +425,8 @@ function ConnectedRemoteSession({
                 : 10_000,
         );
     };
-    void poll();
+    if (visible) void poll();
+    else timer = setTimeout(() => void poll(), 5_000);
     return () => {
       disposed = true;
       clearTimeout(timer);
@@ -435,7 +442,7 @@ function ConnectedRemoteSession({
   ]);
 
   useEffect(() => {
-    if (!descriptor) return;
+    if (!descriptor || !visible) return;
     let disposed = false;
     void remoteRequest<HostModelCatalog>(machine.id, "models.list", {
       projectId: project.projectId,
@@ -457,6 +464,7 @@ function ConnectedRemoteSession({
     descriptor?.environmentId,
     project.projectId,
     catalogRefresh,
+    visible,
   ]);
 
   const providers = useMemo(
@@ -1166,6 +1174,20 @@ function ConnectedRemoteSession({
     [shell.id, buildPlan, saveDraft, stopTurn, compact, approve, answer],
   );
 
+  const authBlocks = hostSession?.blocks ?? [];
+  const lastAuthUser = [...authBlocks].reverse().find((block) => block.role === "user");
+  const authKey = hostSession
+    ? `${shell.id}:${lastAuthUser?.id ?? authBlocks[authBlocks.length - 1]?.id ?? "auth"}`
+    : null;
+  const showSignIn =
+    import.meta.env.MODE === "web" &&
+    visible &&
+    machine.id === "local" &&
+    !!authKey &&
+    dismissedAuthKey !== authKey &&
+    supportsHarnessLogin(configuration.harness) &&
+    latestTurnNeedsHarnessLogin(authBlocks);
+
   const hostFilePath = (path: string) => {
     const existing = parseRemotePath(path);
     if (existing) return path;
@@ -1294,6 +1316,13 @@ function ConnectedRemoteSession({
           </div>
         ) : null}
         <div className="min-h-0 flex-1">{render(overrides)}</div>
+        {showSignIn ? (
+          <ProviderSignInDialog
+            key={authKey}
+            harness={configuration.harness}
+            onClose={() => setDismissedAuthKey(authKey)}
+          />
+        ) : null}
       </div>
     </ModelSourceContext.Provider>
   );

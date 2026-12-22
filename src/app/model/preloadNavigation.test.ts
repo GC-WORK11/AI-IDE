@@ -37,14 +37,19 @@ afterEach(() => {
 });
 
 it("preloads after paint in idle time and tolerates a failed warmup", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const inbox = vi.fn().mockRejectedValue(new Error("Unavailable"));
   const notes = vi.fn().mockResolvedValue(undefined);
   stop = preloadNavigationWhenIdle([inbox, notes]);
   paint();
   expect(idle.size).toBe(0);
   paint();
+  vi.advanceTimersByTime(1499);
+  expect(idle.size).toBe(0);
   expect(inbox).not.toHaveBeenCalled();
   expect(notes).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(idle.size).toBe(1);
   idle.forEach((callback) => callback());
   await Promise.resolve();
   expect(inbox).toHaveBeenCalledOnce();

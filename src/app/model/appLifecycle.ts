@@ -284,17 +284,25 @@ async function loadResumedWorkspaceOnce(): Promise<ResumedWorkspace | null> {
   const snapshot = parseWorkspaceSnapshot(snapshotRaw);
 
   const ids = new Set<string>();
+  const bootIds = new Set<string>();
   if (snapshot) {
     for (const stub of snapshot.sessions) ids.add(stub.id);
     for (const tab of snapshot.tabs) {
       for (const id of leafIds(tab.layout)) ids.add(id);
     }
+    const active =
+      snapshot.tabs.find((tab) => tab.id === snapshot.activeTabId) ??
+      snapshot.tabs[0];
+    if (active) for (const id of leafIds(active.layout)) bootIds.add(id);
   }
-  for (const ref of refs) ids.add(ref.sessionId);
+  for (const ref of refs) {
+    ids.add(ref.sessionId);
+    bootIds.add(ref.sessionId);
+  }
 
   const loaded = new Map<string, Session>();
   await Promise.all(
-    [...ids].map(async (id) => {
+    [...bootIds].map(async (id) => {
       const record = await getSession(id).catch(() => null);
       if (record) loaded.set(id, record);
     }),
@@ -313,6 +321,9 @@ async function loadResumedWorkspaceOnce(): Promise<ResumedWorkspace | null> {
     workspace = workspaceFromResumed(sessions);
   }
 
+  if (workspace) {
+    workspace.deferredSessionIds = [...ids].filter((id) => !loaded.has(id));
+  }
   bootingResumed = workspace;
   if (workspace) {
     await Promise.all(

@@ -87,6 +87,7 @@ export class TranscriptPool {
     onMouseDown?: () => void,
   ) {
     const previous = this.entries.get(id);
+    if (!previous && element.props.visible === false) return;
     const container = previous?.container ?? createContainer();
     // Attach before the pane's passive effects run, so anything that looks
     // for the transcript in the pane already finds a revisited one.

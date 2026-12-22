@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { createReadStream } from "node:fs";
 import { access, readFile, realpath, readlink, stat } from "node:fs/promises";
 import { constants } from "node:fs";
@@ -24,7 +25,30 @@ const binaryNames: Record<RemoteProvider, string[]> = {
   devin: ["devin"],
 };
 
-const providerDirectories = (provider: RemoteProvider): string[] => {
+
+let loginShellPathValue: Promise<string> | undefined;
+
+export function loginShellPath(): Promise<string> {
+  loginShellPathValue ??= (async () => {
+    if (process.platform === "win32" || !process.env.SHELL) return "";
+    try {
+      const output = await new Promise<string>((resolvePromise) => {
+        execFile(
+          process.env.SHELL!,
+          ["-lic", "printenv PATH"],
+          { timeout: 5_000, maxBuffer: 1024 * 1024 },
+          (error, stdout) => resolvePromise(error ? "" : stdout),
+        );
+      });
+      return output.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).pop() ?? "";
+    } catch {
+      return "";
+    }
+  })();
+  return loginShellPathValue;
+}
+
+const providerDirectories = async (provider: RemoteProvider): Promise<string[]> => {
   const home = homedir();
   const extra: Partial<Record<RemoteProvider, string[]>> = {
     claude: [
@@ -52,6 +76,7 @@ const providerDirectories = (provider: RemoteProvider): string[] => {
   };
   return [
     ...new Set([
+      ...(await loginShellPath()).split(delimiter),
       ...(process.env.PATH ?? "").split(delimiter),
       join(home, ".local", "bin"),
       join(home, ".npm-global", "bin"),
@@ -173,7 +198,7 @@ export async function resolveProvider(
   const windows = process.platform === "win32";
   if (windows && provider === "antigravity")
     throw new Error("Antigravity ACP is not available on Windows");
-  for (const directory of providerDirectories(provider)) {
+  for (const directory of await providerDirectories(provider)) {
     if (!directory) continue;
     for (const name of binaryNames[provider]) {
       for (const extension of windows

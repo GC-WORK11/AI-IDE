@@ -31,7 +31,12 @@
     "native:test:dev": "node --test scripts/dev-native.test.mjs scripts/bundle-native-macos.test.mjs scripts/native-dependencies.test.mjs scripts/native-release.test.mjs scripts/package-native.test.mjs",
     "native:build": "node scripts/build-native.mjs",
     "native:test": "cargo test --locked --manifest-path crates/monocode-gpui/Cargo.toml -p monocode-core --profile native-dev && cargo test --locked --manifest-path crates/monocode-gpui/Cargo.toml -p monocode-gpui --profile native-dev -- --test-threads=1",
-    "native:check": "npm run native:test:dev && cargo fmt --manifest-path crates/monocode-gpui/Cargo.toml --all --check && cargo clippy --locked --manifest-path crates/monocode-gpui/Cargo.toml -p monocode-core -p monocode-gpui --all-targets --profile native-dev -- -D warnings && npm run native:test"
+    "native:check": "npm run native:test:dev && cargo fmt --manifest-path crates/monocode-gpui/Cargo.toml --all --check && cargo clippy --locked --manifest-path crates/monocode-gpui/Cargo.toml -p monocode-core -p monocode-gpui --all-targets --profile native-dev -- -D warnings && npm run native:test",
+    "web:dev": "vite --mode web",
+    "web:build": "tsc --noEmit -p web/tsconfig.json && tsc && vite build --mode web && node web/build.mjs && node web/precompress.mjs dist",
+    "web:start": "node build/web/ai-id-server.mjs",
+    "test:web": "vitest run --config web/vitest.config.ts",
+    "web:package": "npm run web:build && npm run host:package -- --all"
   },
   "dependencies": {
     "@codemirror/lang-cpp": "^6.0.3",

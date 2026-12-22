@@ -908,13 +908,14 @@ function TitleBarComponent({
             : activeTab.project
       : "";
     const project = cwd ? basename(cwd) : "";
+    const appName = import.meta.env.MODE === "web" ? "AI ID" : "MonoCode";
     if (activeName && project && activeName !== project) {
-      return `${activeName} — ${project} — MonoCode`;
+      return `${activeName} — ${project} — ${appName}`;
     }
     if (project) {
-      return `${project} — MonoCode`;
+      return `${project} — ${appName}`;
     }
-    return "MonoCode";
+    return appName;
   }, [activeTab, cwd]);
 
   useEffect(() => {

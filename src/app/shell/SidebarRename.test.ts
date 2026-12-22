@@ -445,7 +445,7 @@ describe("worktree explorer visibility", () => {
     expect(container.querySelector("[data-explorer-cwd]")).toBeNull();
   });
 
-  it("retains the hidden tree and catches up when Files opens", () => {
+  it("retains the hidden tree and catches up when Files opens", async () => {
     props = {
       ...props,
       tab: "files",
@@ -453,6 +453,9 @@ describe("worktree explorer visibility", () => {
       explorerRootLabel: "first-branch",
     };
     act(() => render());
+    await vi.waitFor(() =>
+      expect(container.querySelector("[data-explorer-cwd]")).not.toBeNull(),
+    );
     const first = container.querySelector<HTMLElement>("[data-explorer-cwd]")!;
     first.scrollTop = 73;
     props = {
@@ -468,21 +471,29 @@ describe("worktree explorer visibility", () => {
 
     props = { ...props, tab: "files" };
     act(() => render());
+    await vi.waitFor(() => {
+      expect(
+        container.querySelector<HTMLElement>("[data-explorer-cwd]")?.dataset
+          .explorerCwd,
+      ).toBe("/worktrees/second");
+    });
     const second = container.querySelector<HTMLElement>("[data-explorer-cwd]")!;
     expect(second.dataset.explorerCwd).toBe("/worktrees/second");
     expect(second.textContent).toBe("second-branch");
     expect(second).not.toBe(first);
   });
 
-  it("updates the visible explorer on a worktree switch", () => {
+  it("updates the visible explorer on a worktree switch", async () => {
     props = { ...props, tab: "files", gitCwd: "/worktrees/first" };
     act(() => render());
     props = { ...props, gitCwd: "/worktrees/second" };
     act(() => render());
-    expect(
-      container.querySelector<HTMLElement>("[data-explorer-cwd]")!.dataset
-        .explorerCwd,
-    ).toBe("/worktrees/second");
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector<HTMLElement>("[data-explorer-cwd]")?.dataset
+          .explorerCwd,
+      ).toBe("/worktrees/second"),
+    );
   });
 });
 

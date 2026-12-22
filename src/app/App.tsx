@@ -109,7 +109,6 @@ import { ApprovalToasts } from "../features/sessions/ui/ApprovalToasts";
 import { ResourcePressureNotice } from "../features/notifications/ui/ResourcePressureNotice";
 import { HarnessUpdateNotice } from "../features/providers/ui/HarnessUpdateNotice";
 import { NewLayoutNotice } from "./shell/NewLayoutNotice";
-import { WhatsNewDialog } from "./shell/WhatsNewDialog";
 import { ProviderSignInDialog } from "../features/sessions/ui/ProviderSignInDialog";
 import {
   MonoViewActions,
@@ -129,12 +128,7 @@ import {
 } from "../features/workspace/model/appViewTabs";
 import { AppViewSurface } from "../features/workspace/ui/AppViewSurface";
 import { WindowControls } from "./shell/WindowControls";
-import {
-  MonoOverview,
-  type MonoOverviewTab,
-} from "../features/monos/ui/MonoOverview";
-import { MonoSettingsDialog } from "../features/monos/ui/MonoSettingsDialog";
-import { MonoActivityView } from "../features/monos/ui/MonoActivityView";
+import type { MonoOverviewTab } from "../features/monos/ui/MonoOverview";
 import {
   launchedSessionState,
   monoSpawnedSessions,
@@ -232,7 +226,6 @@ import {
 } from "../platform/tauri/fs";
 import {
   invalidateProjectFiles,
-  prefetchProjectFiles,
   rememberOpenedFile,
   resolveFileOpenRequest,
   resolveOpenablePath,
@@ -342,7 +335,6 @@ import {
   generateHarnessBranchName,
   migrateMonoCodexSession,
   isLiveHarness,
-  latestTurnNeedsHarnessLogin,
   probeHarnessAvailability,
   refreshHarnessCatalogs,
   registerBuiltinHarnesses,
@@ -363,7 +355,10 @@ import {
   type HarnessEvent,
   type UserQuestionReply,
 } from "../integrations/harness";
-import { supportsHarnessLogin } from "../integrations/harness/core/authSupport";
+import {
+  latestTurnNeedsHarnessLogin,
+  supportsHarnessLogin,
+} from "../integrations/harness/core/authSupport";
 import {
   appendPreparingHandoff,
   buildDeterministicHandoff,
@@ -805,7 +800,7 @@ import {
 import {
   handleEditorFindKey,
   openFindInActiveEditor,
-} from "../features/files/editor/editorSearch";
+} from "../features/files/editor/editorFindActions";
 
 import {
   mergeHistorySummary,
@@ -890,6 +885,24 @@ const AutomationsView = lazySurface(
   },
   { suspense: false },
 );
+
+const MonoOverview = lazySurface(async () => {
+  const module = await import("../features/monos/ui/MonoOverview");
+  return { default: module.MonoOverview };
+});
+const MonoSettingsDialog = lazySurface(async () => {
+  const module = await import("../features/monos/ui/MonoSettingsDialog");
+  return { default: module.MonoSettingsDialog };
+});
+const MonoActivityView = lazySurface(async () => {
+  const module = await import("../features/monos/ui/MonoActivityView");
+  return { default: module.MonoActivityView };
+});
+
+const WhatsNewDialog = lazySurface(async () => {
+  const module = await import("./shell/WhatsNewDialog");
+  return { default: module.WhatsNewDialog };
+});
 
 type LinkedWorkItemPanelState = {
   item: LinkedWorkItem;
@@ -2271,6 +2284,7 @@ function Workspace({
   const activeProviderSignInRequest = useMemo(() => {
     if (
       !active ||
+      isRemoteProjectPath(active.cwd) ||
       !supportsHarnessLogin(active.harness) ||
       !latestTurnNeedsHarnessLogin(active.blocks)
     ) {
@@ -2545,6 +2559,13 @@ function Workspace({
     };
   }, [flushHarnessEvents, keepWorkspaceTab, readProjectReturnMemory]);
 
+  const historyRefreshedAt = useRef(
+    new Map<string, number>(
+      bootHistoryCwd
+        ? [[normalizeProjectPath(bootHistoryCwd), Date.now()]]
+        : [],
+    ),
+  );
   const refreshHistory = useCallback(async (cwd: string) => {
     if (!cwd || cwd === "~") return;
     // `history` holds every visited project's rows and the sidebar filters it
@@ -2554,6 +2575,8 @@ function Workspace({
     // tracked here — a status set from this effect lands a render too late to
     // suppress the empty state.
     const key = normalizeProjectPath(cwd);
+    if (Date.now() - (historyRefreshedAt.current.get(key) ?? 0) < 2000) return;
+    historyRefreshedAt.current.set(key, Date.now());
     setHistoryErrorCwd((prev) => (prev === key ? null : prev));
     try {
       const rows = await listSessionsByProject(cwd);
@@ -2588,10 +2611,6 @@ function Workspace({
       cancelled = true;
     };
   }, [inboxViewOpen]);
-
-  useEffect(() => {
-    prefetchProjectFiles(gitCwd);
-  }, [gitCwd]);
 
   const persistSession = useCallback((session: Session | undefined) => {
     if (
@@ -4823,6 +4842,41 @@ function Workspace({
     },
     [loadStoredSession, refreshHistory, sidebarCwd],
   );
+
+  useEffect(() => {
+    const deferred = resumed?.deferredSessionIds ?? [];
+    if (deferred.length === 0) return;
+    let cancelled = false;
+    const timer = window.setTimeout(
+      () => {
+        void (async () => {
+          for (const sessionId of deferred) {
+            if (cancelled || removingSessionIds.current.has(sessionId)) continue;
+            const loaded = await loadStoredSession(sessionId);
+            if (!loaded || cancelled) continue;
+            loadedSessionCache.current.delete(sessionId);
+            const current = sessionsRef.current.find(
+              (session) => session.id === sessionId,
+            );
+            // A user may have started the metadata-only shell before its disk
+            // transcript arrived; never overwrite that newer in-memory turn.
+            if (!current || current.busy || current.blocks.length > 0) continue;
+            const next = sessionsRef.current.map((session) =>
+              session.id === sessionId ? loaded : session,
+            );
+            sessionsRef.current = next;
+            setSessions(next);
+            lastPersisted.current.set(loaded.id, persistFingerprint(loaded));
+          }
+        })();
+      },
+      import.meta.env.MODE === "web" ? 2000 : 250,
+    );
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [loadStoredSession, resumed]);
 
   const onPrefetchHistorySession = useCallback(
     (sessionId: string) => {
@@ -12107,9 +12161,26 @@ function Workspace({
     setSessionSidebarOpen((open) => {
       const next = !open;
       saveSessionSidebarOpen(next);
+      if (next && window.matchMedia("(max-width: 700px)").matches) {
+        saveProjectRailOpen(false);
+        setProjectRailOpen(false);
+      }
       return next;
     });
   }, []);
+
+  // A phone cannot usefully fit both desktop panes beside the workspace. Keep
+  // the user's wider-screen choices, but let only one wide pane open here.
+  useEffect(() => {
+    if (
+      projectRailOpen &&
+      sessionSidebarOpen &&
+      window.matchMedia("(max-width: 700px)").matches
+    ) {
+      saveProjectRailOpen(false);
+      setProjectRailOpen(false);
+    }
+  }, [projectRailOpen, sessionSidebarOpen]);
 
   // The inset layout has no project rail, so its sidebar takes the primary
   // toggle.
@@ -12121,6 +12192,10 @@ function Workspace({
     setProjectRailOpen((open) => {
       const next = !open;
       saveProjectRailOpen(next);
+      if (next && window.matchMedia("(max-width: 700px)").matches) {
+        saveSessionSidebarOpen(false);
+        setSessionSidebarOpen(false);
+      }
       return next;
     });
   }, [insetLayout, onToggleSessionSidebar]);
@@ -12140,6 +12215,10 @@ function Workspace({
     setProjectRailOpen((open) => {
       const next = !open;
       saveProjectRailOpen(next);
+      if (next && window.matchMedia("(max-width: 700px)").matches) {
+        saveSessionSidebarOpen(false);
+        setSessionSidebarOpen(false);
+      }
       return next;
     });
   }, []);
@@ -12530,6 +12609,7 @@ function Workspace({
   }, [tabs]);
 
   useEffect(() => {
+    if (import.meta.env.MODE === "web") return;
     void invoke("set_traffic_lights_visible", { visible: true }).catch(
       () => {},
     );

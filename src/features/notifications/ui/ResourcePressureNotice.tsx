@@ -68,6 +68,7 @@ export function ResourcePressureNotice({
   }, [chipHost]);
 
   useEffect(() => {
+    if (import.meta.env.MODE === "web") return;
     let alive = true;
     let timer = 0;
     let lastTick = performance.now();

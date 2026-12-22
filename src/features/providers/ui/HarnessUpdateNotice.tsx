@@ -45,6 +45,7 @@ function checkForHarnessUpdates(): Promise<HarnessUpdate[]> {
 }
 
 async function runLaunchCheck(): Promise<HarnessUpdate[]> {
+  if (import.meta.env.MODE === "web") return [];
   if (!(await claimLaunchHarnessUpdateCheck())) return [];
   await probeHarnessAvailability();
   return findHarnessUpdates({

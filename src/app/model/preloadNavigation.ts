@@ -1,3 +1,8 @@
+type ConnectionInformation = {
+  saveData?: boolean;
+  effectiveType?: string;
+};
+
 /** Warm navigation code and data after the workspace has painted. */
 export function preloadNavigationWhenIdle(
   preloaders: ReadonlyArray<() => Promise<unknown>>,
@@ -11,14 +16,30 @@ export function preloadNavigationWhenIdle(
       void load().catch(() => undefined);
     }
   };
-  // Effects can run before paint; allow the workspace to appear first.
+  const connection = (
+    navigator as Navigator & { connection?: ConnectionInformation }
+  ).connection;
+  if (
+    connection?.saveData ||
+    connection?.effectiveType === "slow-2g" ||
+    connection?.effectiveType === "2g"
+  ) {
+    return () => undefined;
+  }
+  // Effects can run before paint; allow the workspace to appear first. The
+  // additional delay keeps warmup bytes out of the critical first-render
+  // waterfall, where requestIdleCallback otherwise fires while the browser is
+  // merely waiting on network.
   frame = requestAnimationFrame(() => {
     frame = requestAnimationFrame(() => {
-      if (typeof window.requestIdleCallback === "function") {
-        idle = window.requestIdleCallback(preload, { timeout: 1000 });
-      } else {
-        timeout = window.setTimeout(preload, 0);
-      }
+      timeout = window.setTimeout(() => {
+        timeout = undefined;
+        if (typeof window.requestIdleCallback === "function") {
+          idle = window.requestIdleCallback(preload);
+        } else {
+          preload();
+        }
+      }, import.meta.env.MODE === "web" ? 3500 : 1500);
     });
   });
   return () => {

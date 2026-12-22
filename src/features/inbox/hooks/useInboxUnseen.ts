@@ -303,7 +303,10 @@ export function useInboxActivity(
       }
     };
 
-    void pull(false);
+    const initialTimer = import.meta.env.MODE === "web"
+      ? window.setTimeout(() => void pull(false), 2500)
+      : undefined;
+    if (initialTimer === undefined) void pull(false);
     const stopSelfActivity = subscribeInboxSelfActivity(() => void pull(true));
     // Automation triggers still run in the tray, at a slower cadence. Resume
     // events share the cadence so frequent focus changes cannot flood GitHub.
@@ -326,6 +329,7 @@ export function useInboxActivity(
     window.addEventListener(JIRA_CHANGE_EVENT, onJiraChange);
     return () => {
       cancelled = true;
+      if (initialTimer !== undefined) window.clearTimeout(initialTimer);
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener(JIRA_CHANGE_EVENT, onJiraChange);

@@ -7,7 +7,7 @@ import { EventEmitter } from "node:events";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -17,7 +17,7 @@ import {
   isRemoteProvider,
   type RemoteProvider,
 } from "../src/features/connections/model/protocol";
-import { providerLaunch, resolveProvider } from "./process";
+import { loginShellPath, providerLaunch, resolveProvider } from "./process";
 
 const exec = promisify(execFile);
 const ALLOWED_EXEC_ARGS: readonly (readonly string[])[] = [
@@ -342,6 +342,11 @@ export class HostChildBackend implements ChildBackend {
       commandArgs = [...(await devinAskEditsArgs()), ...commandArgs];
     }
     const launch = await providerLaunch(String(args.command), commandArgs);
+    const shellPath = await loginShellPath();
+    const inheritedPath = process.env.PATH ?? "";
+    const mergedPath = [...new Set([...shellPath.split(delimiter), ...inheritedPath.split(delimiter)])]
+      .filter(Boolean)
+      .join(delimiter);
     if (this.closing) throw new Error("Host is stopping");
     const child = spawn(
       process.execPath,
@@ -355,7 +360,7 @@ export class HostChildBackend implements ChildBackend {
         stdio: ["pipe", "pipe", "pipe", "pipe"],
         detached: process.platform !== "win32",
         windowsHide: true,
-        env: { ...process.env, MONOCODE_HOST: "1" },
+        env: { ...process.env, PATH: mergedPath || inheritedPath, MONOCODE_HOST: "1" },
       },
     );
     this.children.set(id, child);

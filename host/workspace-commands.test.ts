@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
 import {
+  existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -282,5 +284,44 @@ it.skipIf(process.platform === "win32")(
         paths: ["dir-link/secret.txt"],
       }),
     ).rejects.toThrow();
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "renames, moves, copies, and deletes a symlink as its own directory entry",
+  async () => {
+    const { commands, repo } = fixture();
+    const { cwd, write } = repo();
+    write("real.txt", "real\n");
+    symlinkSync(join(cwd, "real.txt"), join(cwd, "link.txt"));
+
+    const renamed = (await commands.run("rename_path", {
+      path: join(cwd, "link.txt"),
+      name: "renamed-link.txt",
+    })) as string;
+    expect(renamed).toBe(join(cwd, "renamed-link.txt"));
+    expect(existsSync(join(cwd, "real.txt"))).toBe(true);
+    expect(lstatSync(join(cwd, "renamed-link.txt")).isSymbolicLink()).toBe(true);
+    expect(existsSync(join(cwd, "link.txt"))).toBe(false);
+
+    const copied = (await commands.run("copy_path", {
+      from: join(cwd, "renamed-link.txt"),
+      destParent: cwd,
+    })) as string;
+    expect(copied).toBe(join(cwd, "renamed-link copy.txt"));
+    expect(readFileSync(copied, "utf8")).toBe("real\n");
+
+    mkdirSync(join(cwd, "dest"));
+    const moved = (await commands.run("move_path", {
+      from: join(cwd, "renamed-link.txt"),
+      destParent: join(cwd, "dest"),
+    })) as string;
+    expect(moved).toBe(join(cwd, "dest", "renamed-link.txt"));
+    expect(lstatSync(moved).isSymbolicLink()).toBe(true);
+    expect(existsSync(join(cwd, "real.txt"))).toBe(true);
+
+    await commands.run("delete_path", { path: moved });
+    expect(existsSync(moved)).toBe(false);
+    expect(readFileSync(join(cwd, "real.txt"), "utf8")).toBe("real\n");
   },
 );

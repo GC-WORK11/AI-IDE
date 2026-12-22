@@ -44,7 +44,8 @@ import {
 } from "../../../shared/lib/paths";
 import type { EditorNavigation, OpenFileFn } from "../../search/model/search";
 import { remarkWorkspaceFileLinks } from "../../files/model/markdownFileLinks";
-import { isAtxHeadingLine } from "../../files/model/markdownSource";
+import { MarkdownSourceHighlight } from "./markdownSourceHighlight";
+export { MarkdownSourceHighlight } from "./markdownSourceHighlight";
 import { useColorScheme } from "../../../shared/hooks/useColorScheme";
 import { useLockOverscroll } from "../../../shared/hooks/useLockOverscroll";
 import { copyText } from "../../../platform/tauri/clipboard";
@@ -906,25 +907,6 @@ export const MarkdownSource = memo(function MarkdownSource({
     </div>
   );
 });
-
-export function MarkdownSourceHighlight({ text }: { text: string }) {
-  if (!text) return null;
-  return (
-    <>
-      {text.split(/(\n)/).map((part, index) =>
-        part === "\n" ? (
-          "\n"
-        ) : isAtxHeadingLine(part) ? (
-          <span key={index} className="markdown-source-heading">
-            {part}
-          </span>
-        ) : (
-          <span key={index}>{part}</span>
-        ),
-      )}
-    </>
-  );
-}
 
 function MermaidBlock({
   code,

@@ -4,10 +4,8 @@ import {
   inWorktreeFocus,
   useWorktreeFocus,
 } from "../../features/source-control/model/worktreeFocus";
-import {
-  SidebarWorktreeSwitcher,
-  type ProjectMenuFlyout,
-} from "../../features/source-control/ui/SidebarWorktreeSwitcher";
+import type { ProjectMenuFlyout } from "../../features/source-control/ui/SidebarWorktreeSwitcher";
+import { lazySurface } from "../../shared/ui/lazySurface";
 import {
   CurrentProjectIcon,
   useProjectLabel,
@@ -182,7 +180,6 @@ import {
   ExplorerMenu,
   type ExplorerMenuItem,
 } from "../../features/files/ui/ExplorerMenu";
-import { FileTree } from "../../features/files/ui/FileTree";
 import { HarnessIcon } from "../../features/sessions/ui/HarnessIcon";
 import { SessionCardPreview } from "../../features/sessions/ui/SessionCardPreview";
 import { LiveAgentsPreview } from "../../features/sessions/ui/LiveAgentsPreview";
@@ -210,8 +207,6 @@ import {
 } from "../../features/sessions/model/sessionReminders";
 import { SessionsEmpty } from "../../features/sessions/ui/SessionsEmpty";
 import { SidebarUpdateFooter } from "./SidebarUpdate";
-import { SourceControl } from "../../features/source-control/ui/SourceControl";
-import { GitHistoryGraph } from "../../features/source-control/ui/GitHistoryGraph";
 import { GithubStarPrompt } from "./GithubStarPrompt";
 import {
   isMonoSession,
@@ -245,6 +240,24 @@ import {
   remoteProjectFor,
 } from "../../features/connections/model/remoteProjects";
 
+const SidebarWorktreeSwitcher = lazySurface(async () => {
+  const module = await import(
+    "../../features/source-control/ui/SidebarWorktreeSwitcher"
+  );
+  return { default: module.SidebarWorktreeSwitcher };
+});
+const FileTree = lazySurface(async () => {
+  const module = await import("../../features/files/ui/FileTree");
+  return { default: module.FileTree };
+});
+const SourceControl = lazySurface(async () => {
+  const module = await import("../../features/source-control/ui/SourceControl");
+  return { default: module.SourceControl };
+});
+const GitHistoryGraph = lazySurface(async () => {
+  const module = await import("../../features/source-control/ui/GitHistoryGraph");
+  return { default: module.GitHistoryGraph };
+});
 const MIN_WIDTH = 260;
 /** The inset sidebar's one-line rows stay legible narrower. */
 const INSET_MIN_WIDTH = 200;

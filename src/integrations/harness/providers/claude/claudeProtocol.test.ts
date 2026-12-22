@@ -356,6 +356,20 @@ describe("turnStatusFromResult", () => {
       turnStatusFromResult({ type: "result", subtype: "success" }).status,
     ).toBe("completed");
   });
+
+  it("surfaces an API error even when Claude labels the result subtype success", () => {
+    expect(
+      turnStatusFromResult({
+        type: "result",
+        subtype: "success",
+        is_error: true,
+        result: "Invalid API key · Fix external API key",
+      }),
+    ).toEqual({
+      status: "failed",
+      error: "Invalid API key · Fix external API key",
+    });
+  });
 });
 
 describe("modelsForClaudeVersion", () => {

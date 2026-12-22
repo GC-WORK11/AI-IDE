@@ -20,6 +20,20 @@ export const refreshRemoteProjectSessions = () =>
   window.dispatchEvent(new Event(REMOTE_HISTORY_CHANGE));
 let cachedMachines: RemoteMachine[] = [];
 let machinesLoaded = false;
+let machinesRequest: Promise<RemoteMachine[]> | null = null;
+
+function loadRemoteMachines(): Promise<RemoteMachine[]> {
+  machinesRequest ??= invoke<RemoteMachine[]>("remote_machines")
+    .then((value) => {
+      cachedMachines = Array.isArray(value) ? value : [];
+      machinesLoaded = true;
+      return cachedMachines;
+    })
+    .finally(() => {
+      machinesRequest = null;
+    });
+  return machinesRequest;
+}
 export const OPEN_CONNECTIONS_EVENT = "monocode:open-connections";
 export const OPEN_REMOTE_PROJECT_EVENT = "monocode:open-remote-project";
 export const refreshRemoteMachines = () =>
@@ -219,9 +233,7 @@ export async function remoteMachineFor(
 ): Promise<RemoteMachine | undefined> {
   const known = knownRemoteMachine(environmentId);
   if (known || machinesLoaded) return known;
-  const value = await invoke<RemoteMachine[]>("remote_machines");
-  cachedMachines = Array.isArray(value) ? value : [];
-  machinesLoaded = true;
+  await loadRemoteMachines();
   return knownRemoteMachine(environmentId);
 }
 
@@ -262,13 +274,11 @@ export function useRemoteMachines(enabled = true): {
     if (!enabled) return;
     let disposed = false;
     const refresh = () => {
-      void invoke<RemoteMachine[]>("remote_machines")
+      void loadRemoteMachines()
         .then((value) => {
           if (!disposed) {
-            cachedMachines = Array.isArray(value) ? value : [];
-            machinesLoaded = true;
             setState({
-              machines: cachedMachines,
+              machines: value,
               loaded: true,
             });
           }

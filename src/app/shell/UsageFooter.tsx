@@ -364,14 +364,21 @@ export function UsageChips({
   );
 
   const reconnectProvider = useCallback(
-    async (provider: RateLimitProvider, accountId: string) => {
+    async (provider: RateLimitProvider, accountId: string, credential?: string) => {
       while (inflight.current) await inflight.current;
       setRefreshing(true);
       const operation = (async () => {
         try {
-          await (accountId === "default"
-            ? loginHarness(provider)
-            : loginHarness(provider, accountId));
+          if (accountId === "default") {
+            await (credential === undefined
+              ? loginHarness(provider)
+              : loginHarness(provider, undefined, credential));
+          } else {
+            await (credential === undefined
+              ? loginHarness(provider, accountId)
+              : loginHarness(provider, accountId, credential));
+          }
+          if (import.meta.env.MODE === "web" && (provider === "claude" || provider === "codex")) return;
           const value = await loadRateLimits(provider, accountId, true);
           if (value.status !== "ok") {
             throw new Error(
@@ -407,12 +414,12 @@ export function UsageChips({
   );
 
   const reconnectClaude = useCallback(
-    () => reconnectProvider("claude", claudeAccountId),
+    (credential?: string) => reconnectProvider("claude", claudeAccountId, credential),
     [claudeAccountId, reconnectProvider],
   );
 
   const reconnectCodex = useCallback(
-    () => reconnectProvider("codex", codexAccountId),
+    (credential?: string) => reconnectProvider("codex", codexAccountId, credential),
     [codexAccountId, reconnectProvider],
   );
 
@@ -575,11 +582,13 @@ function SessionChip({
     }
   };
 
-  const signIn = async () => {
+  const signIn = async (credential?: string) => {
     setLoginState("running");
     setLoginError(null);
     try {
-      await loginHarness(session.harness);
+      await (credential === undefined
+        ? loginHarness(session.harness)
+        : loginHarness(session.harness, undefined, credential));
       setOpen(false);
       setLoginState("complete");
     } catch (error) {
@@ -640,7 +649,7 @@ function SessionChip({
             harness={session.harness}
             state={loginState}
             error={loginError}
-            onSignIn={() => void signIn()}
+            onSignIn={(credential) => void signIn(credential)}
           />
         </Popover>
       ) : null}

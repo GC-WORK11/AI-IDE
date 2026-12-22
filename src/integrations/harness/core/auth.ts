@@ -1,3 +1,4 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { homeDir } from "../../../platform/tauri/fs";
 import { supportsAccountProfiles } from "../../../features/providers/model/providerAccounts";
@@ -53,7 +54,9 @@ const inflight = new Map<string, Promise<void>>();
 export function loginHarness(
   harness: HarnessId,
   accountId?: string,
+  credential?: string,
 ): Promise<void> {
+  if (typeof window !== "undefined" && !isTauri()) return loginHarnessWeb(harness, accountId, credential);
   const key = `${harness}:${accountId ?? "default"}`;
   const current = inflight.get(key);
   if (current) return current;
@@ -147,6 +150,35 @@ async function runHarnessLogin(
         ),
       );
     });
+  });
+}
+
+
+const WEB_API_KEY_PROVIDERS: Partial<Record<HarnessId, { label: string; help: string }>> = {
+  claude: { label: "Anthropic", help: "Create or copy an API key from console.anthropic.com." },
+  codex: { label: "OpenAI", help: "Create or copy an API key from platform.openai.com." },
+};
+
+/** Browser-hosted AI ID cannot open a desktop browser on the server. Store a
+ * user-supplied provider key in the server's private data directory instead. */
+async function loginHarnessWeb(
+  harness: HarnessId,
+  accountId?: string,
+  credential?: string,
+): Promise<void> {
+  const provider = WEB_API_KEY_PROVIDERS[harness];
+  if (!provider || (accountId && accountId !== "default")) {
+    throw new Error(
+      `${HARNESS_TITLE[harness]} browser sign-in is not available in AI ID yet. Use a machine connection or provider CLI sign-in on the server.`,
+    );
+  }
+  const value = credential?.trim() || window.prompt(
+    `${provider.label} API key\n\n${provider.help}\n\nThe key is stored only on this AI ID server and is never shown again.`,
+  );
+  if (value == null) throw new Error("Sign-in cancelled.");
+  await invoke("ai_id_provider_credential_set", {
+    provider: harness,
+    value: value.trim(),
   });
 }
 

@@ -1,0 +1,747 @@
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createReadStream, existsSync } from "node:fs";
+import { mkdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
+import { homedir, hostname } from "node:os";
+import { dirname, extname, join, normalize, resolve, sep } from "node:path";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { brotliCompressSync, gzipSync, constants as zlibConstants } from "node:zlib";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { createRequire } from "node:module";
+import { HostStore } from "../host/store";
+import { HostEngine } from "../host/engine";
+import { HostChildBackend } from "../host/child-backend";
+import { hostProviders } from "../host/providers";
+import { createHostServer } from "../host/server";
+import {
+  acquireHarnessBridge,
+  configureChildBackend,
+} from "../src/integrations/harness/core/child";
+import {
+  isRemoteProvider,
+  REMOTE_PROVIDERS,
+  type RemoteProvider,
+} from "../src/features/connections/model/protocol";
+import { version } from "../package.json";
+import { WebConnections, type StoredMachine } from "./connections";
+import { HostPackages } from "./host-packages";
+
+const MAX_BODY = 16 * 1024 * 1024;
+const COOKIE = "ai_id_session";
+
+type MaterialIconPack = {
+  getIconSvg(name: string): string | undefined;
+  getFileIcon(options: Record<string, string>): string;
+  getFolderIcon(options: Record<string, unknown>): string;
+};
+let materialIconPack: Promise<MaterialIconPack> | null = null;
+
+function loadMaterialIconPack(): Promise<MaterialIconPack> {
+  materialIconPack ??= (async () => {
+    const require = createRequire(import.meta.url);
+    const packageEntry = require.resolve("react-material-icon-theme");
+    const packageDir = resolve(dirname(packageEntry), "..");
+    return import(pathToFileURL(join(packageDir, "dist/index.esm.js")).href) as Promise<MaterialIconPack>;
+  })();
+  return materialIconPack;
+}
+
+
+function compoundExtensions(fileName: string): string[] {
+  const parts = fileName.split(".");
+  const start = parts[0] === "" ? 1 : 0;
+  const exts: string[] = [];
+  for (let i = start + 1; i < parts.length; i++) exts.push(parts.slice(i).join("."));
+  return exts;
+}
+
+function materialFileIcon(pack: MaterialIconPack, fileName: string): string {
+  const key = fileName.toLowerCase();
+  const fromName = pack.getFileIcon({ fileName: key, fallback: "", iconPack: "" });
+  if (fromName) return fromName;
+  for (const ext of compoundExtensions(key)) {
+    const fromExt = pack.getFileIcon({ fileExtension: ext, fallback: "", iconPack: "" });
+    if (fromExt) return fromExt;
+  }
+  return "file";
+}
+
+const PROVIDER_CREDENTIAL_ENV: Partial<Record<RemoteProvider, string>> = {
+  claude: "ANTHROPIC_API_KEY",
+  codex: "OPENAI_API_KEY",
+};
+
+async function loadProviderCredentials(dataDir: string): Promise<Record<string, string>> {
+  try {
+    const rows = JSON.parse(await readFile(join(dataDir, "provider-credentials.json"), "utf8")) as Record<string, string>;
+    for (const [provider, value] of Object.entries(rows)) {
+      const env = PROVIDER_CREDENTIAL_ENV[provider as RemoteProvider];
+      if (env && typeof value === "string" && value) process.env[env] = value;
+    }
+    return rows;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return {};
+  }
+}
+
+async function saveProviderCredentials(dataDir: string, rows: Record<string, string>): Promise<void> {
+  const file = join(dataDir, "provider-credentials.json");
+  const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  await writeFile(temp, JSON.stringify(rows), { mode: 0o600 });
+  await rename(temp, file);
+}
+
+
+const MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".wasm": "application/wasm",
+  ".map": "application/json; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+};
+
+const LOGIN_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI ID</title><style>
+:root{color-scheme:dark}body{margin:0;min-height:100vh;display:grid;place-items:center;background:hsl(240 0% 9%);color:#eee;font:14px/system-ui,-apple-system,Segoe UI,sans-serif}form{width:min(360px,calc(100vw - 32px));padding:24px;border:1px solid #ffffff1c;border-radius:16px;background:#ffffff08;box-shadow:0 24px 80px #0007}img{width:48px;height:48px}h1{margin:12px 0 4px;font-size:20px;font-weight:650}p{margin:0 0 18px;color:#aaa;line-height:1.45}input{box-sizing:border-box;width:100%;border:1px solid #ffffff24;border-radius:10px;background:#0003;color:#fff;padding:11px 12px;outline:none}input:focus{border-color:#7aa2ff}button{width:100%;margin-top:12px;border:0;border-radius:10px;background:#eef;color:#111;padding:11px 12px;font-weight:650;cursor:pointer}.error{min-height:18px;margin-top:10px;color:#ff8f8f;font-size:12px}</style></head><body><form method="post" action="/web/login"><img src="/monocode.png" alt=""><h1>AI ID</h1><p>Enter this server's access key. The key is printed in the server log on first start and stored in its private data directory.</p><input name="token" type="password" autocomplete="current-password" placeholder="Access key" required autofocus><button>Open AI ID</button><div class="error"></div><script>if(location.search.includes('bad'))document.querySelector('.error').textContent='That access key did not match.';document.querySelector('form').addEventListener('submit',async(e)=>{e.preventDefault();const token=new FormData(e.target).get('token');const r=await fetch('/web/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token})});location.href=r.ok?new URLSearchParams(location.search).get('next')||'/':'/login?bad=1'})</script></form></body></html>`;
+
+type EmbeddedHost = {
+  store: HostStore;
+  engine: HostEngine;
+  backend: HostChildBackend;
+  releaseBridge: () => void;
+  server: ReturnType<typeof createHostServer>;
+  port: number;
+  close: () => Promise<void>;
+};
+
+async function readBody(request: IncomingMessage): Promise<any> {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > MAX_BODY) throw new Error("Request is too large");
+    chunks.push(chunk as Buffer);
+  }
+  if (!chunks.length) return {};
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+async function embeddedHost(dataDir: string): Promise<EmbeddedHost> {
+  const store = new HostStore(join(dataDir, "host.db"));
+  const backend = new HostChildBackend();
+  configureChildBackend(backend);
+  const releaseBridge = await acquireHarnessBridge();
+  const available: RemoteProvider[] = [];
+  for (const provider of REMOTE_PROVIDERS) {
+    try {
+      await backend.resolve(provider);
+      available.push(provider);
+    } catch {
+      // The descriptor reports only providers that are installed and resolvable.
+    }
+  }
+  const engine = new HostEngine(store, hostProviders);
+  const server = createHostServer(engine, available);
+  await new Promise<void>((resolvePromise, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolvePromise);
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Embedded host did not bind");
+  const close = async () => {
+    server.close();
+    server.closeAllConnections();
+    await engine.close();
+    await backend.close();
+    releaseBridge();
+    store.close();
+  };
+  return { store, engine, backend, releaseBridge, server, port: address.port, close };
+}
+
+async function webDevice(store: HostStore, dataDir: string): Promise<{ token: string }> {
+  const file = join(dataDir, "web-device.json");
+  try {
+    const saved = JSON.parse(await readFile(file, "utf8")) as { token?: string };
+    if (saved.token && /^[\w-]{43}$/.test(saved.token) && store.authenticated(saved.token))
+      return { token: saved.token };
+  } catch {
+    // Reissue below. A lost credential never locks out the server because it
+    // can issue itself a replacement device credential locally.
+  }
+  const device = store.issueDevice("AI ID web server");
+  await writeFile(file, JSON.stringify({ id: device.id, token: device.token }), { mode: 0o600 });
+  return { token: device.token };
+}
+
+async function accessToken(dataDir: string): Promise<{ token: string; generated: boolean }> {
+  if (process.env.AI_ID_ACCESS_TOKEN) {
+    if (process.env.AI_ID_ACCESS_TOKEN.length < 12)
+      throw new Error("AI_ID_ACCESS_TOKEN must be at least 12 characters");
+    return { token: process.env.AI_ID_ACCESS_TOKEN, generated: false };
+  }
+  const file = join(dataDir, "access-token");
+  try {
+    const saved = (await readFile(file, "utf8")).trim();
+    if (saved.length >= 32) return { token: saved, generated: false };
+  } catch {
+    // Generate below.
+  }
+  const token = randomBytes(32).toString("base64url");
+  await writeFile(file, `${token}\n`, { mode: 0o600 });
+  return { token, generated: true };
+}
+
+function cookies(request: IncomingMessage): Map<string, string> {
+  const out = new Map<string, string>();
+  const raw = request.headers.cookie;
+  if (!raw) return out;
+  for (const part of raw.split(";")) {
+    const index = part.indexOf("=");
+    if (index <= 0) continue;
+    try {
+      out.set(part.slice(0, index).trim(), decodeURIComponent(part.slice(index + 1).trim()));
+    } catch {
+      // Malformed cookies simply fail authentication.
+    }
+  }
+  return out;
+}
+
+function sameSecret(a: string, b: string): boolean {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+function sendJson(response: ServerResponse, status: number, value: unknown): void {
+  response.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+  });
+  response.end(JSON.stringify(value));
+}
+
+
+function sendJsonCompressed(
+  request: IncomingMessage,
+  response: ServerResponse,
+  status: number,
+  value: unknown,
+): void {
+  const text = JSON.stringify(value);
+  const body = Buffer.from(text);
+  const encoding = String(request.headers["accept-encoding"] ?? "");
+  let encoded = body;
+  let contentEncoding: string | undefined;
+  if (body.byteLength >= 1024 && encoding.includes("br")) {
+    encoded = brotliCompressSync(body, {
+      params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 },
+    });
+    contentEncoding = "br";
+  } else if (body.byteLength >= 1024 && encoding.includes("gzip")) {
+    encoded = gzipSync(body, { level: 6 });
+    contentEncoding = "gzip";
+  }
+  response.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    ...(contentEncoding ? { "Content-Encoding": contentEncoding, Vary: "Accept-Encoding" } : {}),
+    "Content-Length": encoded.byteLength,
+  });
+  response.end(encoded);
+}
+
+function login(response: ServerResponse, error = false): void {
+  response.writeHead(200, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+  });
+  response.end(LOGIN_PAGE.replace("</body>", error ? "<script>document.querySelector('.error').textContent='That access key did not match.'</script></body>" : "</body>"));
+}
+
+function parseRemotePath(path: unknown): { environmentId: string; hostPath: string } | null {
+  if (typeof path !== "string" || !path.startsWith("remote://")) return null;
+  const rest = path.slice("remote://".length).replace(/\\/g, "/");
+  const index = rest.indexOf("/");
+  if (index <= 0) return null;
+  const environmentId = rest.slice(0, index);
+  const tail = rest.slice(index + 1);
+  const drive = /^[A-Za-z]:(?:\/|$)/.test(tail);
+  return { environmentId, hostPath: drive ? tail : `/${tail}` };
+}
+
+function translateRemoteArgs(value: unknown): { value: unknown; environmentId?: string } {
+  if (Array.isArray(value)) {
+    let environmentId: string | undefined;
+    const mapped = value.map((entry) => {
+      const next = translateRemoteArgs(entry);
+      if (next.environmentId) environmentId = next.environmentId;
+      return next.value;
+    });
+    return { value: mapped, environmentId };
+  }
+  if (value && typeof value === "object") {
+    let environmentId: string | undefined;
+    const mapped = Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([key, entry]) => {
+        const next = translateRemoteArgs(entry);
+        if (next.environmentId) environmentId = next.environmentId;
+        return [key, next.value];
+      }),
+    );
+    return { value: mapped, environmentId };
+  }
+  const remote = parseRemotePath(value);
+  if (remote) return { value: remote.hostPath, environmentId: remote.environmentId };
+  return { value };
+}
+
+const REMOTE_INVOKE_COMMANDS = new Set([
+  "remote_machines",
+  "remote_connect",
+  "remote_disconnect",
+  "remote_request",
+  "remote_ssh_begin",
+  "remote_ssh_reconnect",
+  "remote_ssh_poll",
+  "remote_ssh_answer",
+  "remote_ssh_cancel",
+]);
+
+const HOST_WORKSPACE_DIRECT_COMMANDS = new Set([
+  "clone_repo",
+  "git_github_status",
+  "git_github_repo",
+  "git_github_repositories",
+  "git_github_work_items",
+  "git_github_work_item",
+  "git_github_work_item_details",
+  "git_github_work_item_thread",
+  "git_github_work_item_comment",
+  "git_github_pr_action",
+  "git_github_pr_diff",
+  "git_github_pr_checks",
+  "git_github_check_details",
+  "github_monocode_star_status",
+  "github_star_monocode",
+]);
+
+async function serveStatic(
+  request: IncomingMessage,
+  response: ServerResponse,
+  root: string,
+): Promise<void> {
+  const url = new URL(request.url ?? "/", "http://local");
+  let pathname = decodeURIComponent(url.pathname);
+  if (pathname === "/") pathname = "/index.html";
+  const normalized = normalize(pathname).replace(/^([/\\])+/, "");
+  let file = resolve(root, normalized);
+  if (!file.startsWith(resolve(root) + sep) && file !== resolve(root)) {
+    response.writeHead(403).end();
+    return;
+  }
+  let info = await stat(file).catch(() => undefined);
+  if (!info?.isFile() && !extname(file)) {
+    file = join(root, "index.html");
+    info = await stat(file).catch(() => undefined);
+  }
+  if (!info?.isFile()) {
+    response.writeHead(404).end("Not found");
+    return;
+  }
+  const canonicalRoot = await realpath(root).catch(() => undefined);
+  const canonicalFile = await realpath(file).catch(() => undefined);
+  if (!canonicalRoot || !canonicalFile || (!canonicalFile.startsWith(canonicalRoot + sep) && canonicalFile !== canonicalRoot)) {
+    response.writeHead(403).end();
+    return;
+  }
+  file = canonicalFile;
+  const type = MIME[extname(file).toLowerCase()] ?? "application/octet-stream";
+  const immutable = /\/assets\/[^/]+-[A-Za-z0-9_-]{8,}\.[^/]+$/.test(file);
+  const headers: Record<string, string> = {
+    "Content-Type": type,
+    "Cache-Control": immutable ? "public, max-age=31536000, immutable" : file.endsWith("index.html") ? "no-cache" : "public, max-age=3600",
+    "X-Content-Type-Options": "nosniff",
+    "Cross-Origin-Resource-Policy": "same-origin",
+  };
+  const encoding = request.headers["accept-encoding"] ?? "";
+  let selected = file;
+  const compressedCandidates = [
+    ...(encoding.includes("br") ? [["br", `${file}.br`] as const] : []),
+    ...(encoding.includes("gzip") ? [["gzip", `${file}.gz`] as const] : []),
+  ];
+  for (const [contentEncoding, candidate] of compressedCandidates) {
+    const canonical = await realpath(candidate).catch(() => undefined);
+    if (!canonical || !canonical.startsWith(canonicalRoot + sep) || !existsSync(canonical)) continue;
+    selected = canonical;
+    headers["Content-Encoding"] = contentEncoding;
+    headers.Vary = "Accept-Encoding";
+    break;
+  }
+  headers["Content-Length"] = String((await stat(selected)).size);
+  response.writeHead(200, headers);
+  if (request.method === "HEAD") response.end();
+  else createReadStream(selected).pipe(response);
+}
+
+export async function startWebServer(options: {
+  port?: number;
+  host?: string;
+  dataDir?: string;
+  distDir?: string;
+} = {}) {
+  const dataDir = resolve(options.dataDir ?? process.env.AI_ID_DATA_DIR ?? join(homedir(), ".ai-id"));
+  const distDir = resolve(options.distDir ?? process.env.AI_ID_DIST_DIR ?? "dist");
+  await mkdir(dataDir, { recursive: true, mode: 0o700 });
+  const providerCredentials = await loadProviderCredentials(dataDir);
+  const host = await embeddedHost(dataDir);
+  const moduleDir = dirname(fileURLToPath(import.meta.url));
+  const packageCandidates = [
+    process.env.AI_ID_HOST_PACKAGES,
+    resolve("build/host-packages"),
+    join(moduleDir, "../build/host-packages"),
+    join(moduleDir, "../host-packages"),
+  ].filter((value): value is string => Boolean(value));
+  let hostPackages: HostPackages | null = null;
+  for (const candidate of packageCandidates) {
+    hostPackages = await HostPackages.load(candidate);
+    if (hostPackages) break;
+  }
+  const connections = new WebConnections(dataDir, hostPackages);
+  await connections.load();
+  const device = await webDevice(host.store, dataDir);
+  const self: StoredMachine = {
+    id: "local",
+    name: `${hostname()} (this machine)`,
+    endpoint: `http://127.0.0.1:${host.port}`,
+    environmentId: host.store.environmentId,
+    token: device.token,
+    ssh: null,
+  };
+  await connections.upsert(self);
+  const access = await accessToken(dataDir);
+  const secureCookies = process.env.AI_ID_SECURE_COOKIES === "1";
+  const eventClients = new Set<ServerResponse>();
+  const broadcastEvent = (event: string, payload: unknown) => {
+    const frame = `data: ${JSON.stringify({ event, payload })}\n\n`;
+    for (const client of [...eventClients]) {
+      try {
+        client.write(frame);
+      } catch {
+        eventClients.delete(client);
+      }
+    }
+  };
+  for (const event of ["harness-stdout", "harness-stderr", "harness-exit", "harness-sse", "harness-sse-end"]) {
+    await host.backend.listen(event, ({ payload }) => broadcastEvent(event, payload));
+  }
+
+  const authorized = (request: IncomingMessage) => {
+    const bearer = request.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
+    if (bearer && sameSecret(bearer, access.token)) return true;
+    const cookie = cookies(request).get(COOKIE);
+    return !!cookie && sameSecret(cookie, access.token);
+  };
+
+  const invoke = async (command: string, args: Record<string, unknown>): Promise<unknown> => {
+    switch (command) {
+      case "remote_machines":
+        return connections.list();
+      case "remote_connect":
+        return connections.connect(String(args.name ?? ""), String(args.url ?? ""), String(args.token ?? ""));
+      case "remote_disconnect": {
+        const machineId = String(args.machineId ?? "");
+        if (machineId === "local") throw new Error("The embedded AI ID machine cannot be disconnected.");
+        return connections.disconnect(machineId);
+      }
+      case "remote_request":
+        return connections.request(
+          String(args.machineId ?? ""),
+          String(args.method ?? ""),
+          args.params ?? {},
+        );
+      case "remote_ssh_begin":
+        return connections.beginSsh(
+          String(args.target ?? ""),
+          String(args.name ?? ""),
+          typeof args.port === "number" ? args.port : null,
+        );
+      case "remote_ssh_reconnect":
+        return connections.reconnectSsh(String(args.machineId ?? ""), args.upgrade === true);
+      case "remote_ssh_poll":
+        return connections.sshJob(String(args.jobId ?? "")).view();
+      case "remote_ssh_answer":
+        connections.sshJob(String(args.jobId ?? "")).answer(
+          String(args.promptId ?? ""),
+          String(args.answer ?? ""),
+        );
+        return null;
+      case "remote_ssh_cancel":
+        connections.sshJob(String(args.jobId ?? "")).cancel();
+        return null;
+      case "file_icons": {
+        if (!Array.isArray(args.entries) || args.entries.length > 300) throw new Error("Invalid file icons request");
+        const entries = args.entries.map((entry) => {
+          if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error("Invalid file icons request");
+          const row = entry as Record<string, unknown>;
+          const key = String(row.key ?? "");
+          const name = String(row.name ?? "");
+          if (!/^[a-zA-Z0-9_-]{1,80}$/.test(key) || !name || name.length > 500 || name.includes("\0")) throw new Error("Invalid file icons request");
+          return { key, name, isDir: row.isDir === true, isOpen: row.isOpen === true, isRoot: row.isRoot === true };
+        });
+        const pack = await loadMaterialIconPack();
+        return Object.fromEntries(entries.map((entry) => {
+          const icon = entry.isDir
+            ? pack.getFolderIcon({ folderName: entry.name, isOpen: entry.isOpen, isRoot: entry.isRoot })
+            : materialFileIcon(pack, entry.name);
+          return [entry.key, pack.getIconSvg(icon) ?? ""];
+        }));
+      }
+      case "home_dir":
+      case "default_cwd":
+        return homedir();
+      case "take_window_transfer":
+        return null;
+      case "harness_runtime_binary_paths":
+        return {};
+      case "app_cli_path":
+        return process.execPath;
+      case "ai_id_provider_credentials_status":
+        return Object.fromEntries(
+          Object.keys(PROVIDER_CREDENTIAL_ENV).map((provider) => [
+            provider,
+            typeof providerCredentials[provider] === "string" && providerCredentials[provider].length > 0,
+          ]),
+        );
+      case "ai_id_provider_credential_set": {
+        const provider = String(args.provider ?? "") as RemoteProvider;
+        const env = PROVIDER_CREDENTIAL_ENV[provider];
+        const value = String(args.value ?? "").trim();
+        if (!env) throw new Error("This provider does not accept an API key in AI ID yet.");
+        if (!value || value.length > 4096 || /[\r\n\0]/.test(value)) throw new Error("Enter a valid API key.");
+        providerCredentials[provider] = value;
+        process.env[env] = value;
+        await saveProviderCredentials(dataDir, providerCredentials);
+        return null;
+      }
+      case "ai_id_provider_credential_delete": {
+        const provider = String(args.provider ?? "") as RemoteProvider;
+        const env = PROVIDER_CREDENTIAL_ENV[provider];
+        if (!env) throw new Error("This provider does not accept an API key in AI ID yet.");
+        delete providerCredentials[provider];
+        delete process.env[env];
+        await saveProviderCredentials(dataDir, providerCredentials);
+        return null;
+      }
+    }
+
+    if (command === "harness_kill_all") return null;
+
+    if (
+      (command.startsWith("harness_resolve_") && command !== "harness_resolve_configured") ||
+      command === "harness_exec" ||
+      command === "harness_free_port" ||
+      command === "harness_http" ||
+      command === "harness_sse_open" ||
+      command === "harness_sse_close" ||
+      command === "harness_write" ||
+      command === "harness_kill"
+    ) {
+      return host.backend.invoke(command, args);
+    }
+    if (command === "harness_read_text_file") {
+      return host.backend.invoke(command, args);
+    }
+    if (command === "harness_spawn") {
+      const provider = args.binaryProvider;
+      if (!isRemoteProvider(provider)) throw new Error("Unsupported provider process");
+      const expected = await host.backend.resolve(provider);
+      if (args.command !== expected) throw new Error("Provider process does not match its resolved CLI");
+      return host.backend.invoke(command, args);
+    }
+
+    if (HOST_WORKSPACE_DIRECT_COMMANDS.has(command)) {
+      const translated = translateRemoteArgs(args);
+      let machine = connections.machineForEnvironment(host.store.environmentId) ?? self;
+      if (translated.environmentId) {
+        const found = connections.machineForEnvironment(translated.environmentId);
+        if (!found) throw new Error("This project’s machine isn’t connected on this server.");
+        machine = found;
+      }
+      return connections.request(machine.id, "workspace.run", {
+        command,
+        args: translated.value,
+      });
+    }
+
+    throw new Error(`Unsupported web command: ${command}`);
+  };
+
+  const loginFailures = new Map<string, { count: number; resetAt: number }>();
+  const loginKey = (request: IncomingMessage) => request.socket.remoteAddress ?? "unknown";
+  const loginLimited = (key: string) => {
+    const now = Date.now();
+    const row = loginFailures.get(key);
+    return !!row && row.count >= 8 && row.resetAt > now;
+  };
+  const loginFailed = (key: string) => {
+    const now = Date.now();
+    if (loginFailures.size > 1000) {
+      for (const [entryKey, row] of loginFailures) if (row.resetAt <= now) loginFailures.delete(entryKey);
+      if (loginFailures.size > 1000) loginFailures.clear();
+    }
+    const row = loginFailures.get(key);
+    loginFailures.set(key, {
+      count: row && row.resetAt > now ? row.count + 1 : 1,
+      resetAt: now + 60_000,
+    });
+  };
+
+  const server = createServer(
+    { requestTimeout: 30_000, headersTimeout: 10_000, maxHeaderSize: 8192 },
+    async (request, response) => {
+      try {
+        const url = new URL(request.url ?? "/", "http://local");
+        if (url.pathname === "/login") {
+          login(response, url.searchParams.has("bad"));
+          return;
+        }
+        if (url.pathname === "/web/login" && request.method === "POST") {
+          const key = loginKey(request);
+          if (loginLimited(key)) {
+            sendJson(response, 429, { error: "Too many sign-in attempts. Wait one minute and try again." });
+            return;
+          }
+          const body = await readBody(request).catch(() => ({}));
+          if (typeof body.token === "string" && sameSecret(body.token, access.token)) {
+            loginFailures.delete(key);
+            response.writeHead(204, {
+              "Set-Cookie": `${COOKIE}=${encodeURIComponent(access.token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000${secureCookies ? "; Secure" : ""}`,
+              "Cache-Control": "no-store",
+            });
+            response.end();
+          } else {
+            loginFailed(key);
+            sendJson(response, 401, { error: "Invalid access key" });
+          }
+          return;
+        }
+        if (!authorized(request)) {
+          if (request.method === "GET" && !url.pathname.startsWith("/web/")) {
+            response.writeHead(302, { Location: `/login?next=${encodeURIComponent(url.pathname)}` });
+            response.end();
+          } else sendJson(response, 401, { error: "Sign in required" });
+          return;
+        }
+        if (url.pathname === "/web/logout" && request.method === "POST") {
+          response.writeHead(204, {
+            "Set-Cookie": `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`,
+          });
+          response.end();
+          return;
+        }
+        if (url.pathname === "/web/bootstrap") {
+          sendJson(response, 200, { name: "AI ID", version, machine: hostname() });
+          return;
+        }
+        if (url.pathname === "/web/events" && request.method === "GET") {
+          response.writeHead(200, {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-store",
+            Connection: "keep-alive",
+            "X-Accel-Buffering": "no",
+          });
+          response.write("retry: 1000\n\n");
+          eventClients.add(response);
+          request.on("close", () => eventClients.delete(response));
+          return;
+        }
+        if (url.pathname === "/web/invoke" && request.method === "POST") {
+          if (request.headers["x-ai-id-request"] !== "1") {
+            sendJson(response, 403, { error: "Unsupported request origin" });
+            return;
+          }
+          const input = await readBody(request);
+          if (typeof input.command !== "string" || input.command.length > 160)
+            throw new Error("Invalid web command");
+          try {
+            const result = await invoke(input.command, input.args ?? {});
+            const size = JSON.stringify(result ?? null).length;
+            if (size > 64 * 1024) {
+              const remoteArgs = input.args as { method?: unknown } | undefined;
+              const method = input.command === "remote_request" ? `:${String(remoteArgs?.method ?? "")}` : "";
+              console.warn(`[invoke:${input.command}${method}] large response: ${size} bytes`);
+            }
+            sendJsonCompressed(request, response, 200, { result: result ?? null });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            if (!input.command.startsWith("harness_resolve_")) console.warn(`[invoke:${input.command}] ${message}`);
+            sendJson(response, 400, { error: message });
+          }
+          return;
+        }
+        if (request.method !== "GET" && request.method !== "HEAD") {
+          response.writeHead(405).end();
+          return;
+        }
+        await serveStatic(request, response, distDir);
+      } catch (error) {
+        if (!response.headersSent)
+          sendJson(response, 500, { error: error instanceof Error ? error.message : String(error) });
+        else response.destroy();
+      }
+    },
+  );
+  server.keepAliveTimeout = 65_000;
+
+  const port = options.port ?? Number(process.env.AI_ID_PORT ?? 3773);
+  const bind = options.host ?? process.env.AI_ID_HOST ?? "127.0.0.1";
+  await new Promise<void>((resolvePromise, reject) => {
+    server.once("error", reject);
+    server.listen(port, bind, resolvePromise);
+  });
+
+  const close = async () => {
+    await connections.close();
+    server.close();
+    server.closeAllConnections();
+    await host.close();
+  };
+  process.once("SIGTERM", () => void close().finally(() => process.exit(0)));
+  process.once("SIGINT", () => void close().finally(() => process.exit(0)));
+
+  const shownHost = bind === "0.0.0.0" || bind === "::" ? "127.0.0.1" : bind;
+  const bound = server.address();
+  const actualPort = typeof bound === "object" && bound ? bound.port : port;
+  console.log(`AI ID ${version} listening on http://${shownHost}:${actualPort}`);
+  console.log(`Providers: available through the embedded host`);
+  if (access.generated) {
+    console.log(`Access key: ${access.token}`);
+    console.log(`The same key is stored privately in ${join(dataDir, "access-token")}`);
+  }
+  return { server, close, port: actualPort, host: bind, dataDir, accessToken: access.token };
+}
+
+const entry = process.argv[1] ? resolve(process.argv[1]) : "";
+if (entry && fileURLToPath(import.meta.url) === entry) {
+  void startWebServer().catch((error) => {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  });
+}

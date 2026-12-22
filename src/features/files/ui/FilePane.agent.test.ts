@@ -69,10 +69,16 @@ describe("file pane agent tabs", () => {
     await act(async () =>
       root.render(createElement(FilePane, { ...props, sessions: [session] })),
     );
-    expect(container.textContent).toContain("Looking now");
-    expect(container.textContent).not.toContain(
-      "This agent is no longer running",
+    await vi.waitFor(
+      () => expect(container.querySelector(".agent-transcript")).not.toBeNull(),
+      { timeout: 3000 },
     );
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain("Looking now");
+      expect(container.textContent).not.toContain(
+        "This agent is no longer running",
+      );
+    });
 
     await act(async () =>
       root.render(
@@ -124,7 +130,12 @@ describe("file pane agent tabs", () => {
       root.render(createElement(FilePane, { ...props, sessions: [session] })),
     );
 
-    expect(container.textContent).toContain("Waiting for orchestrator");
+    await vi.waitFor(() =>
+      expect(container.querySelector(".agent-transcript")).not.toBeNull(),
+    );
+    await vi.waitFor(() =>
+      expect(container.textContent).toContain("Waiting for orchestrator"),
+    );
     const buttons = [...container.querySelectorAll("button")].map((button) =>
       button.textContent?.trim(),
     );

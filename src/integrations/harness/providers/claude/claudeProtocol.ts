@@ -482,12 +482,20 @@ export function turnStatusFromResult(rec: Record<string, unknown>): {
   error?: string;
 } {
   const subtype = stringField(rec, "subtype") ?? "";
-  if (subtype === "success") return { status: "completed" };
   const errors = Array.isArray(rec.errors)
     ? rec.errors.filter((item): item is string => typeof item === "string")
     : [];
   const joined = errors.join(" ").toLowerCase();
   const terminal = stringField(rec, "terminal_reason") ?? "";
+  // Claude reports API/auth failures as subtype "success" with is_error and
+  // the human-readable failure in `result`; success must not win first.
+  if (rec.is_error === true) {
+    const error =
+      errors.find((item) => !item.startsWith("[ede_diagnostic]")) ??
+      stringField(rec, "result");
+    return { status: "failed", error: error ?? "Claude turn failed." };
+  }
+  if (subtype === "success") return { status: "completed" };
   if (
     terminal === "aborted_tools" ||
     terminal === "aborted_streaming" ||

@@ -35,6 +35,7 @@ import {
   saveProjectRailWidth,
 } from "../../features/settings/model/appearance";
 import { basename, type GitDiffStats } from "../../platform/tauri/fs";
+import { isTauri } from "@tauri-apps/api/core";
 import { MOD } from "../../platform/tauri/platform";
 import { useTrafficLightsVisible } from "../../platform/tauri/useTrafficLightsVisible";
 import { formatInteger } from "../../shared/lib/numbers";
@@ -1244,7 +1245,11 @@ function AddProjectButton({ onOpenFolder }: { onOpenFolder: () => void }) {
             className={item}
             onClick={() => {
               setOpen(false);
-              onOpenFolder();
+              // Browser-hosted AI ID cannot open a native folder picker for a
+              // server path. The machine picker already browses the embedded
+              // local host first, without changing this menu's shape.
+              if (isTauri()) onOpenFolder();
+              else window.dispatchEvent(new Event(OPEN_REMOTE_PROJECT_EVENT));
             }}
           >
             <FolderPlus className="size-3.5 shrink-0" strokeWidth={1.75} />

@@ -48,8 +48,8 @@ import {
   type ComposerTurnOptions,
 } from "../model/session";
 import { sessionHasBtwThreads, supportsBtwHarness } from "../model/btw";
-import { BtwSheet, useBtwConversation } from "./BtwSheet";
-import { AgentTranscript } from "./AgentTranscript";
+import { useBtwConversation } from "./useBtwConversation";
+import { lazySurface } from "../../../shared/ui/lazySurface";
 import { PooledTranscript, type TranscriptPool } from "./TranscriptPool";
 import { TranscriptFind } from "./TranscriptFind";
 import {
@@ -125,6 +125,25 @@ import { markLinkedSessionUpdateSeen } from "../../inbox/model/linkedSessionSeen
 import { RemoteSession } from "../../connections/ui/RemoteSession";
 import { isRemoteProjectPath } from "../../projects/model/recents";
 import type { HostSession } from "../../connections/model/protocol";
+
+const AgentTranscript = lazySurface(async () => {
+  const module = await import("./AgentTranscript");
+  return { default: module.AgentTranscript };
+});
+const BtwSheet = lazySurface(async () => {
+  const module = await import("./BtwSheet");
+  return { default: module.BtwSheet };
+});
+
+const REMOTE_COMPACT_PROVIDERS = new Set([
+  "codex",
+  "claude",
+  "grok",
+  "opencode",
+  "pi",
+  "omp",
+  "devin",
+]);
 
 export type SessionPaneProps = {
   session: Session;
@@ -669,7 +688,11 @@ const LocalSessionPane = memo(function LocalSessionPane({
       cwd={session.cwd}
       executionCwd={workCwd}
       sessionId={session.id}
-      compactSupported={canCompactHarnessContext(session.harness)}
+      compactSupported={
+        remoteSession
+          ? REMOTE_COMPACT_PROVIDERS.has(session.harness)
+          : canCompactHarnessContext(session.harness)
+      }
       recents={recents}
       hideProjectPicker={
         !!session.inboxAsk ||
@@ -1275,8 +1298,9 @@ const LocalSessionPane = memo(function LocalSessionPane({
               )}
             </div>
           ) : null}
-          <BtwSheet
-            btw={btw}
+          {btw.rendered ? (
+            <BtwSheet
+              btw={btw}
             cwd={workCwd}
             visible={visible}
             origin={() =>
@@ -1287,7 +1311,8 @@ const LocalSessionPane = memo(function LocalSessionPane({
             onSaveNote={notesEnabled ? saveNote : undefined}
             onOpenFile={onOpenFile}
             onOpenDiff={onOpenDiff}
-          />
+            />
+          ) : null}
         </div>
       </div>
     </div>

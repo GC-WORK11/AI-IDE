@@ -25,7 +25,7 @@ it("waits for note storage, reports failure, and lets the user retry", async () 
   document.body.append(container);
   const root = createRoot(container);
   try {
-    act(() =>
+    await act(async () =>
       root.render(
         createElement(AgentTabView, {
           title: "Worker",
@@ -75,7 +75,7 @@ it.each(["worker", "main"])(
     const save = vi.fn();
     const chat = vi.fn();
     try {
-      act(() =>
+      await act(async () =>
         root.render(
           view === "worker"
             ? createElement(AgentTabView, {

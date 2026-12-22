@@ -4358,3 +4358,19 @@ html.layout-inset.theme-light .dialog-scrim {
     var(--color-background-base)
   );
 }
+
+
+/* Browser-hosted AI ID uses the browser's own window controls. */
+html.ai-id-web .window-controls {
+  display: none;
+}
+
+@media (max-width: 700px) {
+  html.ai-id-web .cm-gutters {
+    min-width: 2.25rem;
+  }
+
+  html.ai-id-web [data-composer-box] {
+    max-width: calc(100vw - 16px);
+  }
+}

@@ -74,7 +74,7 @@ export function launchAgent(options: ServiceOptions, path: string): string {
 <key>ProgramArguments</key><array>${args.map((arg) => `<string>${xml(arg)}</string>`).join("")}</array>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
 <key>ThrottleInterval</key><integer>10</integer>
-<key>EnvironmentVariables</key><dict><key>PATH</key><string>${xml(path)}</string></dict>
+<key>EnvironmentVariables</key><dict><key>PATH</key><string>${xml(path)}</string><key>SHELL</key><string>${xml(process.env.SHELL ?? "/bin/sh")}</string></dict>
 <key>StandardOutPath</key><string>${xml(join(options.directory, "host.log"))}</string>
 <key>StandardErrorPath</key><string>${xml(join(options.directory, "host.log"))}</string>
 </dict></plist>\n`;
@@ -90,7 +90,7 @@ After=network.target
 
 [Service]
 ExecStart=${[options.executable, options.entry, "serve", "--data-dir", options.directory, "--port", String(options.port)].map((value) => unitQuote(value.replaceAll("$", () => "$$"))).join(" ")}
-Environment=${unitQuote(`PATH=${path}`)}
+Environment=${unitQuote(`PATH=${path}`)} ${unitQuote(`SHELL=${process.env.SHELL ?? "/bin/sh"}`)}
 Restart=on-failure
 RestartSec=5
 UMask=0077

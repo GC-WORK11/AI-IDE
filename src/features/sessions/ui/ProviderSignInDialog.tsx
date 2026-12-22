@@ -21,10 +21,13 @@ export function ProviderSignInDialog({ harness, onClose }: Props) {
     setError(null);
   }, [harness]);
 
-  const signIn = useCallback(() => {
+  const signIn = useCallback((credential?: string) => {
     setState("running");
     setError(null);
-    void loginHarness(harness).then(
+    void (credential === undefined
+      ? loginHarness(harness)
+      : loginHarness(harness, undefined, credential)
+    ).then(
       () => setState("complete"),
       (reason: unknown) => {
         setState("error");

@@ -441,16 +441,23 @@ export function draftFromAutomation(automation: Automation): AutomationDraft {
 }
 
 let cachedAutomations: Automation[] | null = null;
+let automationsRequest: Promise<Automation[]> | null = null;
 
 /** Last successful list, for an immediate first render while refreshing. */
 export function peekAutomations(): Automation[] | null {
   return cachedAutomations;
 }
 
-export async function listAutomations(): Promise<Automation[]> {
-  const next = await invoke<Automation[]>("automations_list");
-  cachedAutomations = next;
-  return next;
+export function listAutomations(): Promise<Automation[]> {
+  automationsRequest ??= invoke<Automation[]>("automations_list")
+    .then((next) => {
+      cachedAutomations = next;
+      return next;
+    })
+    .finally(() => {
+      automationsRequest = null;
+    });
+  return automationsRequest;
 }
 
 export async function saveAutomation(

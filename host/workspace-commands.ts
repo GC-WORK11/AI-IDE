@@ -29,6 +29,7 @@ import {
   searchHostContent,
   workspacePath,
 } from "./workspace";
+import * as github from "./github";
 
 const exec = promisify(execFile);
 
@@ -79,6 +80,21 @@ export const WORKSPACE_COMMANDS = [
   "git_stash",
   "git_worktrees",
   "search_project",
+  "clone_repo",
+  "git_github_status",
+  "git_github_repo",
+  "git_github_repositories",
+  "git_github_work_items",
+  "git_github_work_item",
+  "git_github_work_item_details",
+  "git_github_work_item_thread",
+  "git_github_work_item_comment",
+  "git_github_pr_action",
+  "git_github_pr_diff",
+  "git_github_pr_checks",
+  "git_github_check_details",
+  "github_monocode_star_status",
+  "github_star_monocode",
 ] as const;
 export type WorkspaceCommand = (typeof WORKSPACE_COMMANDS)[number];
 
@@ -111,7 +127,7 @@ export class WorkspaceCommands {
     private readonly withIdleProject: <T>(projectId: string, action: () => Promise<T>) => Promise<T>,
   ) {}
 
-  run(command: unknown, args: unknown): Promise<unknown> {
+  async run(command: unknown, args: unknown): Promise<unknown> {
     if (!WORKSPACE_COMMANDS.includes(command as WorkspaceCommand))
       throw new Error("Unsupported workspace command");
     const input =
@@ -206,7 +222,59 @@ export class WorkspaceCommands {
         return this.gitWorktrees(input.cwd);
       case "search_project":
         return this.searchProject(input.options);
+      case "clone_repo": {
+        const parent = await this.existing(input.parent, true);
+        return github.cloneRepo(input.url, parent.path);
+      }
+      case "git_github_status":
+        return github.githubStatus();
+      case "github_monocode_star_status":
+        return github.githubMonocodeStarStatus();
+      case "github_star_monocode":
+        return github.githubStarMonocode();
+      case "git_github_repo":
+        return github.githubRepoFor(await this.githubCwd(input.cwd));
+      case "git_github_repositories":
+        return github.githubRepositoriesFor(await this.githubCwd(input.cwd));
+      case "git_github_work_items":
+        return github.githubWorkItems(
+          await this.githubCwd(input.cwd),
+          String(input.repo ?? ""),
+          input.kind,
+          input.assignedToMe,
+          input.state,
+          input.search,
+          input.limit,
+        );
+      case "git_github_work_item":
+        return github.githubWorkItem(await this.githubCwd(input.cwd), String(input.repo ?? ""), input.kind, input.number);
+      case "git_github_work_item_details":
+        return github.githubWorkItemDetails(await this.githubCwd(input.cwd), String(input.repo ?? ""), input.kind, input.number);
+      case "git_github_work_item_thread":
+        return github.githubWorkItemThread(await this.githubCwd(input.cwd), String(input.repo ?? ""), input.kind, input.number);
+      case "git_github_work_item_comment":
+        return github.githubWorkItemComment(
+          await this.githubCwd(input.cwd),
+          String(input.repo ?? ""),
+          input.kind,
+          input.number,
+          input.body,
+          input.inReplyTo,
+        );
+      case "git_github_pr_action":
+        return github.githubPrAction(await this.githubCwd(input.cwd), String(input.repo ?? ""), input.number, input.action);
+      case "git_github_pr_diff":
+        return github.githubPrDiff(await this.githubCwd(input.cwd), String(input.repo ?? ""), input.number, input.fullContext);
+      case "git_github_pr_checks":
+        return github.githubPrChecks(await this.githubCwd(input.cwd), String(input.repo ?? ""), input.number);
+      case "git_github_check_details":
+        return github.githubCheckDetails(await this.githubCwd(input.cwd), String(input.repo ?? ""), input.jobId);
     }
+  }
+
+  private async githubCwd(input: unknown): Promise<string> {
+    const { path } = await this.existing(input, true);
+    return path;
   }
 
   /** The project folders and worktrees files may be read and written in. */
@@ -269,6 +337,16 @@ export class WorkspaceCommands {
   private async existing(input: unknown, allowRoot = false) {
     const { root, relative: rel } = await this.locate(input);
     return { root, path: await existingPath(root, rel, allowRoot) };
+  }
+
+  /** Validate the canonical target, then return the directory entry the user
+   * named. Rename/delete/move act on a symlink itself, matching the desktop. */
+  private async existingEntry(input: unknown, allowRoot = false): Promise<string> {
+    await this.existing(input, allowRoot);
+    const path = resolve(String(input));
+    if (path.split(/[\\/]/).some((part) => part.toLowerCase() === ".git"))
+      throw new Error("Path is outside the workspace");
+    return path;
   }
 
   private async listDir(input: unknown): Promise<FsEntry[]> {
@@ -393,7 +471,8 @@ export class WorkspaceCommands {
       name.includes("\0")
     )
       throw new Error("A file or folder name must be provided.");
-    const { root, path: from } = await this.existing(input);
+    const { root } = await this.existing(input);
+    const from = await this.existingEntry(input);
     const target = joined(dirname(input as string), name);
     const { root: targetRoot, relative: rel } = await this.locate(target);
     if (targetRoot !== root)
@@ -410,12 +489,12 @@ export class WorkspaceCommands {
   }
 
   private async delete(input: unknown): Promise<void> {
-    const { path } = await this.existing(input);
-    await rm(path, { recursive: true });
+    await rm(await this.existingEntry(input), { recursive: true });
   }
 
   private async destination(from: unknown, destParent: unknown) {
     const source = await this.existing(from);
+    const entry = await this.existingEntry(from);
     const parent = await this.existing(destParent, true);
     if (!(await stat(parent.path)).isDirectory())
       throw new Error(`${String(destParent)} is not a folder`);
@@ -424,12 +503,12 @@ export class WorkspaceCommands {
       !relative(source.path, parent.path).startsWith("..")
     )
       throw new Error("Cannot paste a folder into itself.");
-    return { source: source.path, parent: parent.path };
+    return { source: source.path, entry, parent: parent.path };
   }
 
   private async copy(from: unknown, destParent: unknown): Promise<string> {
-    const { source, parent } = await this.destination(from, destParent);
-    const name = basename(source);
+    const { source, entry, parent } = await this.destination(from, destParent);
+    const name = basename(entry);
     const ext = extname(name);
     const stem = ext ? name.slice(0, -ext.length) : name;
     for (let n = 0; ; n++) {
@@ -443,13 +522,13 @@ export class WorkspaceCommands {
   }
 
   private async move(from: unknown, destParent: unknown): Promise<string> {
-    const { source, parent } = await this.destination(from, destParent);
-    const name = basename(source);
+    const { source, entry, parent } = await this.destination(from, destParent);
+    const name = basename(entry);
     const to = resolve(parent, name);
-    if (to === source) return from as string;
+    if (to === source || to === entry) return from as string;
     if (await lstat(to).then(() => true, () => false))
       throw new Error(alreadyExists(name));
-    await rename(source, to);
+    await rename(entry, to);
     return joined(destParent as string, name);
   }
 

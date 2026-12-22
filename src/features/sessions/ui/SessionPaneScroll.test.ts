@@ -149,7 +149,13 @@ function props(transcriptPool?: TranscriptPool): SessionPaneProps {
   };
 }
 
-it("routes a Mono footer activity click to its session and selected turn", () => {
+async function waitForTranscript() {
+  await vi.waitFor(() =>
+    expect(container.querySelector(".agent-transcript")).not.toBeNull(),
+  );
+}
+
+it("routes a Mono footer activity click to its session and selected turn", async () => {
   const pane = props();
   pane.session.blocks = [
     { id: "user", role: "user", text: "Inspect", durationMs: 23000 },
@@ -162,9 +168,10 @@ it("routes a Mono footer activity click to its session and selected turn", () =>
     { id: "reply", role: "assistant", text: "Done" },
   ];
   const onShowMonoActivity = vi.fn();
-  act(() =>
+  await act(async () =>
     root.render(createElement(SessionPane, { ...pane, onShowMonoActivity })),
   );
+  await waitForTranscript();
   act(() =>
     container
       .querySelector<HTMLButtonElement>(
@@ -193,7 +200,7 @@ it("routes a Mono footer activity click to its session and selected turn", () =>
   ).toBe("true");
 });
 
-it("routes a launched session's card to the Mono, its turn and the session", () => {
+it("routes a launched session's card to the Mono, its turn and the session", async () => {
   const pane = props();
   pane.session.blocks[0] = {
     ...pane.session.blocks[0],
@@ -211,7 +218,7 @@ it("routes a launched session's card to the Mono, its turn and the session", () 
   const monoLaunchedSessions = new Map([
     ["app-review", { state: "working" as const, title: "Review" }],
   ]);
-  act(() =>
+  await act(async () =>
     root.render(
       createElement(SessionPane, {
         ...pane,
@@ -220,6 +227,7 @@ it("routes a launched session's card to the Mono, its turn and the session", () 
       }),
     ),
   );
+  await waitForTranscript();
   const card = container.querySelector<HTMLButtonElement>(
     '[data-launched-session="app-review"]',
   )!;
@@ -259,7 +267,8 @@ it("renders older replies immediately when scrolling up loads a Mono page", asyn
     before: null,
     hasNewer: true,
   });
-  act(() => root.render(createElement(SessionPane, pane)));
+  await act(async () => root.render(createElement(SessionPane, pane)));
+  await waitForTranscript();
   const scroller =
     container.querySelector<HTMLDivElement>(".agent-transcript")!;
   await act(async () => {
@@ -285,7 +294,7 @@ it.each([
   { pooled: true, nativeOverscroll: true },
 ])(
   "leaves the first upward scroll to the browser (pooled: $pooled, native overscroll: $nativeOverscroll)",
-  ({ pooled, nativeOverscroll }) => {
+  async ({ pooled, nativeOverscroll }) => {
     vi.stubGlobal(
       "CSS",
       new Proxy(CSS, {
@@ -297,7 +306,7 @@ it.each([
       }),
     );
     const pool = pooled ? new TranscriptPool() : undefined;
-    act(() =>
+    await act(async () =>
       root.render(
         createElement(
           "div",
@@ -307,6 +316,7 @@ it.each([
         ),
       ),
     );
+    await waitForTranscript();
     const scroller =
       container.querySelector<HTMLDivElement>(".agent-transcript")!;
     const content = scroller.querySelector<HTMLElement>(

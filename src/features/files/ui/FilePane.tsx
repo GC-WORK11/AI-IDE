@@ -1,6 +1,6 @@
 import { lazySurface } from "../../../shared/ui/lazySurface";
 import type { PointerEvent as ReactPointerEvent } from "react";
-import { memo, useSyncExternalStore } from "react";
+import { memo, useRef, useSyncExternalStore } from "react";
 import {
   MarkdownViewShell,
   useMarkdownMode,
@@ -30,9 +30,6 @@ import {
   subscribeDiffViewer,
 } from "../../settings/model/settings";
 import { AgentTabView } from "../../sessions/ui/AgentTabView";
-import { MarkdownPreview } from "../../sessions/ui/AgentMarkdown";
-import { BinaryFileView } from "./BinaryFileView";
-import { ReleaseNotesSurface } from "../../../app/ui/ReleaseNotesSurface";
 import { WorkingTreeDiffSurface as WorkingTreeDiff } from "../../source-control/ui/workingTreeDiffSurface";
 import { isRemoteProjectPath } from "../../projects/model/recents";
 
@@ -51,6 +48,20 @@ const SessionChangesDiff = lazySurface(async () => {
 const TerminalView = lazySurface(async () => {
   const module = await import("../../terminal/ui/TerminalView");
   return { default: module.TerminalView };
+});
+
+const BinaryFileView = lazySurface(async () => {
+  const module = await import("./BinaryFileView");
+  return { default: module.BinaryFileView };
+});
+
+const MarkdownPreview = lazySurface(async () => {
+  const module = await import("../../sessions/ui/AgentMarkdown");
+  return { default: module.MarkdownPreview };
+});
+const ReleaseNotesSurface = lazySurface(async () => {
+  const module = await import("../../../app/ui/ReleaseNotesSurface");
+  return { default: module.ReleaseNotesSurface };
 });
 
 type Props = {
@@ -109,6 +120,8 @@ function FilePaneComponent({
   onPaneDragStart,
   onTerminalMetaChange,
 }: Props) {
+  const everVisible = useRef(visible);
+  if (visible) everVisible.current = true;
   const diffViewer = useSyncExternalStore(
     subscribeDiffViewer,
     loadDiffViewer,
@@ -134,7 +147,7 @@ function FilePaneComponent({
         />
       ) : null}
       <div data-pane-body="" className="relative min-h-0 flex-1">
-        {(deferBody ? [] : pane.files).map((file) => {
+        {(deferBody || !everVisible.current ? [] : pane.files).map((file) => {
           // Keep review state alive just like an editor; visibility suspends
           // its rendering and background work until the tab is active again.
           const active = visible && file.id === pane.activeFileId;

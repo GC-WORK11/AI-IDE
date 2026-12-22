@@ -22,6 +22,8 @@ export type ResumedWorkspace = {
   projectTerminals?: ProjectTerminalDock[];
   projectReturnMemory?: ProjectReturnMemory;
   lastDockSide?: DockSide;
+  /** Sessions restored as metadata-only stubs; their transcripts load after first paint. */
+  deferredSessionIds?: string[];
 };
 
 /** A turn or approval that would be lost if this webview died. */

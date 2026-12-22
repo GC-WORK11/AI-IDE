@@ -1,0 +1,128 @@
+import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { brotliCompressSync } from "node:zlib";
+import { afterAll, beforeAll, expect, test } from "vitest";
+import { startWebServer } from "./server";
+
+const TOKEN = "web-server-test-access-key";
+let server: Awaited<ReturnType<typeof startWebServer>>;
+let root: string;
+let base: string;
+let cookie = "";
+
+async function request(path: string, options: RequestInit = {}) {
+  return fetch(`${base}${path}`, {
+    redirect: "manual",
+    ...options,
+    headers: {
+      ...(cookie ? { cookie } : {}),
+      ...(options.headers ?? {}),
+    },
+  });
+}
+
+async function invoke(command: string, args: Record<string, unknown> = {}) {
+  const response = await request("/web/invoke", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-ai-id-request": "1" },
+    body: JSON.stringify({ command, args }),
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+beforeAll(async () => {
+  root = await mkdtemp(join(tmpdir(), "ai-id-web-test-"));
+  const dist = join(root, "dist");
+  const data = join(root, "data");
+  await mkdir(join(dist, "assets"), { recursive: true });
+  await writeFile(join(dist, "index.html"), "<html>AI ID</html>");
+  await writeFile(join(dist, "assets", "app-abcdef12.js"), "console.log('ai-id')");
+  await writeFile(join(dist, "assets", "app-abcdef12.js.br"), brotliCompressSync("brotli-test"));
+  await writeFile(join(root, "outside.txt"), "outside");
+  await symlink(join(root, "outside.txt"), join(dist, "escape.txt"));
+  process.env.AI_ID_ACCESS_TOKEN = TOKEN;
+  server = await startWebServer({ port: 0, host: "127.0.0.1", dataDir: data, distDir: dist });
+  base = `http://127.0.0.1:${server.port}`;
+});
+
+afterAll(async () => {
+  await server.close();
+  await rm(root, { recursive: true, force: true });
+  delete process.env.AI_ID_ACCESS_TOKEN;
+});
+
+test("gates the app behind the access key and creates an HttpOnly session", async () => {
+  const anonymous = await request("/");
+  expect(anonymous.status).toBe(302);
+  expect(anonymous.headers.get("location")).toBe("/login?next=%2F");
+
+  const bad = await request("/web/login", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token: "wrong" }),
+  });
+  expect(bad.status).toBe(401);
+
+  const good = await request("/web/login", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token: TOKEN }),
+  });
+  expect(good.status).toBe(204);
+  const setCookie = good.headers.get("set-cookie") ?? "";
+  expect(setCookie).toContain("HttpOnly");
+  expect(setCookie).toContain("SameSite=Strict");
+  cookie = setCookie.split(";")[0];
+
+  const index = await request("/");
+  expect(index.status).toBe(200);
+  expect(index.headers.get("cache-control")).toBe("no-cache");
+  expect(await index.text()).toContain("AI ID");
+});
+
+test("serves immutable compressed assets and rejects symlink escapes", async () => {
+  const asset = await request("/assets/app-abcdef12.js", {
+    headers: { "accept-encoding": "br" },
+  });
+  expect(asset.status).toBe(200);
+  expect(asset.headers.get("content-encoding")).toBe("br");
+  expect(asset.headers.get("cache-control")).toContain("immutable");
+  expect(await asset.text()).toBe("brotli-test");
+
+  const escape = await request("/escape.txt");
+  expect(escape.status).toBe(403);
+});
+
+test("registers the embedded local machine without exposing its token", async () => {
+  const result = await invoke("remote_machines");
+  expect(result.status).toBe(200);
+  const machines = result.body.result as Array<Record<string, unknown>>;
+  expect(machines.some((machine) => machine.id === "local")).toBe(true);
+  expect(JSON.stringify(machines)).not.toContain(server.accessToken);
+  expect(machines.every((machine) => !("token" in machine))).toBe(true);
+});
+
+test("stores and deletes provider credentials server-side", async () => {
+  expect((await invoke("ai_id_provider_credentials_status")).body.result.claude).toBe(false);
+  expect((await invoke("ai_id_provider_credential_set", { provider: "claude", value: "sk-ant-test" })).status).toBe(200);
+  expect((await invoke("ai_id_provider_credentials_status")).body.result.claude).toBe(true);
+  expect((await invoke("ai_id_provider_credential_delete", { provider: "claude" })).status).toBe(200);
+  expect((await invoke("ai_id_provider_credentials_status")).body.result.claude).toBe(false);
+});
+
+
+test("serves only requested file icon glyphs", async () => {
+  const result = await invoke("file_icons", {
+    entries: [
+      { key: "file", name: "example.ts", isDir: false, isOpen: false, isRoot: false },
+      { key: "folder", name: "src", isDir: true, isOpen: false, isRoot: false },
+      { key: "missing", name: "example.unknown-extension", isDir: false, isOpen: false, isRoot: false },
+    ],
+  });
+  expect(result.status).toBe(200);
+  const icons = result.body.result as Record<string, string>;
+  expect(icons.file).toContain("<svg");
+  expect(icons.folder).toContain("<svg");
+  expect(icons.missing).toContain("<svg");
+});

@@ -190,6 +190,7 @@ export function useMobileWorkspace(options: Options) {
     };
   }, []);
   useEffect(() => {
+    if (import.meta.env.MODE === "web") return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
     const receipts = new Map<

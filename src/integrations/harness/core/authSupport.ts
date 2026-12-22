@@ -33,6 +33,8 @@ export function isHarnessAuthError(message: string): boolean {
     /\b(?:sign-in|login|session) (?:has )?expired\b/i,
     /\bplease (?:sign|log) in\b/i,
     /\brun [`'"]?\S+ (?:auth )?login\b/i,
+    /\binvalid api key\b/i,
+    /\bfix external api key\b/i,
   ].some((pattern) => pattern.test(message));
 }
 
