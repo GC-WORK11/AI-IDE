@@ -24,6 +24,7 @@ import { initializeProviderBinaryPaths } from "./features/providers/model/provid
 // Lets file commands reach a connected machine for `remote://` paths.
 import "./features/connections/model/remoteCommands";
 import "./styles/index.css";
+import { isTauri } from "@tauri-apps/api/core";
 
 performance.mark("monocode:bootstrap");
 // Let local boot IPC overlap loading/evaluating the workspace UI.
@@ -35,12 +36,17 @@ installNativeContextMenuGuard();
 // Prime the real home directory before the first render so every `~/` file
 // reference resolves consistently. The IPC call is local and failures remain
 // best-effort, falling back to inference from a session's cwd.
-const homeDirPrimed = homeDir()
-  .then(setHomeDir)
-  .catch(() => {});
-const providerBinaryPathsPrimed = initializeProviderBinaryPaths().catch(
-  () => undefined,
-);
+const browserHosted = typeof isTauri === "function" && !isTauri();
+const primeHomeDir = () => homeDir().then(setHomeDir).catch(() => {});
+if (browserHosted) void primeHomeDir();
+// Browser project paths are host-qualified; a late local home answer must not
+// hold back the first workspace paint.
+const homeDirPrimed = browserHosted ? Promise.resolve() : primeHomeDir();
+// Browser-hosted remote sessions execute through the embedded host, so the
+// renderer does not need local provider CLI paths before first paint.
+const providerBinaryPathsPrimed = browserHosted
+  ? Promise.resolve()
+  : initializeProviderBinaryPaths().catch(() => undefined);
 
 function dismissBootSplash() {
   const splash = document.getElementById("boot-splash");

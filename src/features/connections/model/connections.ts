@@ -417,6 +417,31 @@ export type RemoteProjectSessions = {
   loaded: boolean;
 };
 
+const projectSessionsInFlight = new Map<
+  string,
+  Promise<HostSessionSummary[]>
+>();
+
+function listRemoteProjectSessions(
+  machineId: string,
+  projectId: string,
+): Promise<HostSessionSummary[]> {
+  const key = JSON.stringify([machineId, projectId]);
+  let pending = projectSessionsInFlight.get(key);
+  if (!pending) {
+    pending = remoteRequest<HostSessionSummary[]>(machineId, "sessions.list", {
+      projectId,
+    });
+    projectSessionsInFlight.set(key, pending);
+    const cleanup = () => {
+      if (projectSessionsInFlight.get(key) === pending)
+        projectSessionsInFlight.delete(key);
+    };
+    void pending.then(cleanup, cleanup);
+  }
+  return pending;
+}
+
 /** Lists a remote project's host sessions, keeping the last list visible
  * while the machine is unreachable. */
 export function useRemoteProjectSessions(
@@ -448,10 +473,9 @@ export function useRemoteProjectSessions(
     let failures = 0;
     const poll = async () => {
       try {
-        const next = await remoteRequest<HostSessionSummary[]>(
+        const next = await listRemoteProjectSessions(
           machine.id,
-          "sessions.list",
-          { projectId: remote.projectId },
+          remote.projectId,
         );
         if (disposed) return;
         failures = 0;

@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type { SessionPaneProps } from "../../sessions/ui/SessionPane";
 import type {
   Attachment,
@@ -50,6 +57,11 @@ import {
   remoteModelControls,
   sameModelSettings,
 } from "../model/remoteModels";
+import {
+  deleteStoredRemoteSnapshot,
+  readStoredRemoteSnapshot,
+  writeStoredRemoteSnapshot,
+} from "../model/remoteSnapshotStore";
 import {
   isRemoteProvider,
   requireHostDescriptor,
@@ -264,6 +276,55 @@ function ConnectedRemoteSession({
   );
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
+  const storedSnapshotKey = sessionId
+    ? JSON.stringify([machine.environmentId, sessionId])
+    : null;
+
+  const storedSnapshotProbes = useRef(new Map<string, Promise<void>>());
+  const probeStoredSnapshot = useCallback(() => {
+    if (!sessionId || !storedSnapshotKey) return Promise.resolve();
+    const key = storedSnapshotKey;
+    let pendingProbe = storedSnapshotProbes.current.get(key);
+    if (!pendingProbe) {
+      const version = bindingVersion.current;
+      pendingProbe = readStoredRemoteSnapshot(key).then((stored) => {
+        if (
+          version !== bindingVersion.current ||
+          !stored ||
+          stored.session.id !== sessionId ||
+          stored.projectId !== project.projectId
+        )
+          return;
+        const current = snapshotRef.current;
+        if (current && current.revision >= stored.revision) return;
+        rememberSessionSnapshot(snapshotKey(machine.id, sessionId), stored);
+        setSnapshot(stored);
+        onSnapshot?.(shell.id, stored);
+      });
+      storedSnapshotProbes.current.set(key, pendingProbe);
+    }
+    return pendingProbe;
+  }, [
+    sessionId,
+    storedSnapshotKey,
+    machine.id,
+    project.projectId,
+    onSnapshot,
+    shell.id,
+  ]);
+
+  useEffect(() => {
+    if (
+      !snapshot ||
+      !sessionId ||
+      !storedSnapshotKey ||
+      snapshot.session.id !== sessionId ||
+      snapshot.projectId !== project.projectId ||
+      snapshot.status === "running"
+    )
+      return;
+    void writeStoredRemoteSnapshot(storedSnapshotKey, snapshot);
+  }, [snapshot, sessionId, storedSnapshotKey, project.projectId]);
   const [refresh, setRefresh] = useState(0);
   const [wasActivated, setWasActivated] = useState(visible);
   const activated = wasActivated || visible;
@@ -279,6 +340,11 @@ function ConnectedRemoteSession({
     reactivationRef.current = true;
     setWasActivated(true);
   }, [visible]);
+
+  useEffect(() => {
+    if (activated) void probeStoredSnapshot();
+  }, [activated, probeStoredSnapshot]);
+
   const [catalog, setCatalog] = useState<HostModelCatalog | undefined>(() =>
     cachedCatalogs.get(catalogKey(machine.id, project.projectId)),
   );
@@ -407,6 +473,8 @@ function ConnectedRemoteSession({
     const poll = async () => {
       let active = false;
       try {
+        if (sessionId) await probeStoredSnapshot();
+        if (stale()) return;
         if (!described) {
           const host = requireHostDescriptor(
             await describeRemoteMachine(machine.id),
@@ -471,6 +539,7 @@ function ConnectedRemoteSession({
     sessionId,
     refresh,
     activated,
+    probeStoredSnapshot,
     onSnapshot,
   ]);
 
@@ -693,6 +762,9 @@ function ConnectedRemoteSession({
         sessionId: id,
       });
       cachedSessionSnapshots.delete(snapshotKey(machine.id, id));
+      void deleteStoredRemoteSnapshot(
+        JSON.stringify([machine.environmentId, id]),
+      );
       if (!alive.current || version !== bindingVersion.current) return;
       setSnapshot(undefined);
       rememberRemoteSession(shell.id);

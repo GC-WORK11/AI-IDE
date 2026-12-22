@@ -526,7 +526,7 @@ export class WebConnections {
     target: string,
     port: number | null,
     remoteArgs: string[],
-    stdinText: string,
+    stdinText: string | ((remotePort: number) => string),
     job: SshJob,
     extraSshArgs: string[] = [],
   ): Promise<string> {
@@ -541,15 +541,36 @@ export class WebConnections {
       },
     );
     child.stdin.on("error", () => undefined);
-    child.stdin.end(stdinText);
+    let stdinWritten = false;
+    const writeStdin = (remotePort?: number) => {
+      if (stdinWritten) return;
+      stdinWritten = true;
+      child.stdin.end(
+        typeof stdinText === "function" ? stdinText(remotePort ?? 0) : stdinText,
+      );
+    };
     const stdoutPromise = readJsonLines(child.stdout);
-    const stderrPromise = readJsonLines(child.stderr);
+    const stderrPromise = new Promise<string>((resolve) => {
+      let output = "";
+      child.stderr.setEncoding("utf8");
+      child.stderr.on("data", (chunk: string) => {
+        output = (output + chunk).slice(-MAX_OUTPUT_BYTES);
+        if (typeof stdinText !== "function" || stdinWritten) return;
+        const allocated = /Allocated port (\d+) for remote forward/.exec(output);
+        if (allocated) writeStdin(Number(allocated[1]));
+      });
+      child.stderr.once("end", () => resolve(output));
+      child.stderr.once("error", () => resolve(output));
+    });
+    if (typeof stdinText === "string") writeStdin();
     const deadline = Date.now() + 300_000;
     try {
       const code = await new Promise<number | null>((resolve, reject) => {
         child.once("error", reject);
         const tick = setInterval(() => {
-          if (job.cancelled || Date.now() > deadline) {
+          const allocationTimedOut =
+            typeof stdinText === "function" && !stdinWritten && Date.now() > deadline - 285_000;
+          if (job.cancelled || Date.now() > deadline || allocationTimedOut) {
             clearInterval(tick);
             child.kill();
             resolve(null);
@@ -562,6 +583,8 @@ export class WebConnections {
       });
       const [stdout, stderr] = await Promise.all([stdoutPromise, stderrPromise]);
       if (job.cancelled) throw new Error("Connection cancelled");
+      if (typeof stdinText === "function" && !stdinWritten)
+        throw new Error("OpenSSH did not allocate the dynamic remote forwarding port. Use OpenSSH 7.6 or newer with AllowTcpForwarding enabled.");
       if (code !== 0) {
         const suffix = stderr.trim().slice(0, 4000);
         throw new Error(
@@ -644,7 +667,7 @@ export class WebConnections {
     target: string,
     port: number | null,
     platform: "unix" | "windows",
-    script: string,
+    script: string | ((remotePort: number) => string),
     job: SshJob,
     extraSshArgs: string[] = [],
   ): Promise<string> {
@@ -688,20 +711,28 @@ export class WebConnections {
     let packageForward: string[] = [];
     if (this.hostPackages) {
       packageJob = await this.hostPackages.startJobServer();
-      const remotePackagePort = 20_000 + Math.floor(Math.random() * 40_000);
-      packageBase = `http://127.0.0.1:${remotePackagePort}/pkg/${packageJob.nonce}`;
       packageForward = [
         "-R",
-        `127.0.0.1:${remotePackagePort}:127.0.0.1:${packageJob.port}`,
+        `127.0.0.1:0:127.0.0.1:${packageJob.port}`,
       ];
     }
+    const bootstrapInput =
+      packageJob == null
+        ? this.bootstrapScript(platform, upgrade, remotePort, packageBase)
+        : (remotePackagePort: number) =>
+            this.bootstrapScript(
+              platform,
+              upgrade,
+              remotePort,
+              `http://127.0.0.1:${remotePackagePort}/pkg/${packageJob!.nonce}`,
+            );
     let bootstrap: string;
     try {
       bootstrap = await this.runScript(
         target,
         port,
         platform,
-        this.bootstrapScript(platform, upgrade, remotePort, packageBase),
+        bootstrapInput,
         job,
         packageForward,
       );
