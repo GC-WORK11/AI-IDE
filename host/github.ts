@@ -127,6 +127,13 @@ export async function githubStatus(): Promise<{ connected: boolean; installed: b
   try {
     await exec("gh", ["--version"], { env: githubGhEnv(), timeout: 5_000 });
   } catch {
+    const token = githubRequestAuth.getStore()?.token;
+    if (token) {
+      const authenticated = await directGh(token, ".", ["api", "user"])
+        .then(() => true)
+        .catch(() => false);
+      return { connected: authenticated, installed: false, authenticated };
+    }
     return { connected: false, installed: false, authenticated: false };
   }
   const authenticated = await exec(

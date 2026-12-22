@@ -314,3 +314,15 @@ it("flattens direct GraphQL check workflow names into the gh status shape", asyn
     completedAt: "2026-01-02",
   }]);
 });
+
+it("reports scoped browser auth as authenticated when gh is absent", async () => {
+  const empty = join(directory, "empty-bin");
+  await mkdir(empty);
+  process.env.PATH = empty;
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ login: "aman" }), { status: 200 })));
+  await expect(withGithubToken(token, () => githubStatus())).resolves.toEqual({
+    connected: true,
+    installed: false,
+    authenticated: true,
+  });
+});
