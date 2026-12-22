@@ -1,4 +1,5 @@
 import { NO_BRANCH_LABEL } from "../../features/source-control/model/worktrees";
+import { takeProjectStep } from "./sidebarNavigation";
 import {
   type WorktreeFocus,
   inWorktreeFocus,
@@ -2325,8 +2326,7 @@ function SidebarComponent({
       !!destination &&
       sameProjectPath(destination.from, from) &&
       sameProjectPath(destination.to, cwd);
-    const step = projectStep;
-    projectStep = null;
+    const step = takeProjectStep();
     if (!inset) return;
     endSpaceSlide();
     const spaces = spaceProjectsRef.current;
@@ -3368,17 +3368,6 @@ function SidebarComponent({
         : null}
     </div>
   );
-}
-
-/** The project a `Project: Previous` / `Project: Next` step is heading to. */
-let projectStep: { to: string; direction: 1 | -1 } | null = null;
-
-/**
- * Notes which way a project step runs, so a step that wraps past the last
- * project to the first (or back) still slides on in that direction.
- */
-export function noteProjectStep(to: string, delta: number) {
-  projectStep = { to, direction: delta < 0 ? -1 : 1 };
 }
 
 export const Sidebar = memo(SidebarComponent);

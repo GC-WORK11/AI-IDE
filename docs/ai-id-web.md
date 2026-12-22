@@ -41,7 +41,7 @@ node host/package.mjs --target linux-x64
 
 ## Performance
 
-The production web build is code-split, precompressed with Brotli and gzip, and serves hashed assets as immutable. Dynamic JSON responses over 1 KiB are compressed when the browser accepts compression. File-tree glyph resolution is batched on the server so the browser does not download the full 1.1 MB Material icon catalog. For public deployment, use a reverse proxy or CDN that provides TLS, HTTP/2 or HTTP/3, and compression passthrough.
+The production web build is code-split, precompressed with Brotli and gzip, and serves hashed assets as immutable. The workspace sidebar and session panes load as separate chunks so the first composer shell does not carry the full workspace implementation. Dynamic JSON responses over 1 KiB are compressed when the browser accepts compression. File-tree glyph resolution is batched on the server so the browser does not download the full 1.1 MB Material icon catalog. For public deployment, use a reverse proxy or CDN that provides TLS, HTTP/2 or HTTP/3, and compression passthrough.
 
 ## Verification
 

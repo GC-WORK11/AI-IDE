@@ -104,7 +104,7 @@ import {
 import { useStableValue } from "../shared/hooks/useStableValue";
 import { useDragResize } from "../shared/hooks/useDragResize";
 import { beginLayoutTransition } from "../shared/lib/layoutTransition";
-import { noteProjectStep, Sidebar } from "./shell/Sidebar";
+import { noteProjectStep } from "./shell/sidebarNavigation";
 import { ApprovalToasts } from "../features/sessions/ui/ApprovalToasts";
 import { ResourcePressureNotice } from "../features/notifications/ui/ResourcePressureNotice";
 import { HarnessUpdateNotice } from "../features/providers/ui/HarnessUpdateNotice";
@@ -711,8 +711,6 @@ import {
   turnUserRequest,
 } from "../features/sessions/model/secondOpinion";
 
-import { PaneTree } from "../features/workspace/ui/PaneTree";
-import { SessionPane } from "../features/sessions/ui/SessionPane";
 import { SessionSurface } from "../features/sessions/ui/SessionSurface";
 import { ProjectTerminalDock } from "../features/terminal/ui/ProjectTerminalDock";
 import { lazySurface } from "../shared/ui/lazySurface";
@@ -902,6 +900,19 @@ const MonoActivityView = lazySurface(async () => {
 const WhatsNewDialog = lazySurface(async () => {
   const module = await import("./shell/WhatsNewDialog");
   return { default: module.WhatsNewDialog };
+});
+
+const Sidebar = lazySurface(async () => {
+  const module = await import("./shell/Sidebar");
+  return { default: module.Sidebar };
+});
+const PaneTree = lazySurface(async () => {
+  const module = await import("../features/workspace/ui/PaneTree");
+  return { default: module.PaneTree };
+});
+const SessionPane = lazySurface(async () => {
+  const module = await import("../features/sessions/ui/SessionPane");
+  return { default: module.SessionPane };
 });
 
 type LinkedWorkItemPanelState = {
