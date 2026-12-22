@@ -36,7 +36,8 @@
     "web:build": "tsc --noEmit -p web/tsconfig.json && tsc && vite build --mode web && node web/build.mjs && node web/precompress.mjs dist",
     "web:start": "node build/web/ai-id-server.mjs",
     "test:web": "vitest run --config web/vitest.config.ts",
-    "web:package": "npm run web:build && npm run host:package -- --all"
+    "web:package": "npm run web:build && npm run host:package -- --all",
+    "connect": "node scripts/ai-ide-connect.mjs"
   },
   "dependencies": {
     "@codemirror/lang-cpp": "^6.0.3",
