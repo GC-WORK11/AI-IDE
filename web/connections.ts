@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import net, { createServer, type Server } from "node:net";
+import net, { createServer, type Server, type Socket } from "node:net";
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { homedir, hostname } from "node:os";
@@ -155,9 +155,11 @@ class AskpassServer {
   private server: Server;
   readonly address: string;
   secret = randomBytes(32).toString("base64url");
+  private readonly sockets = new Set<Socket>();
 
-  private constructor(server: Server, port: number) {
+  private constructor(server: Server, port: number, sockets: Set<Socket>) {
     this.server = server;
+    this.sockets = sockets;
     this.address = `127.0.0.1:${port}`;
   }
 
@@ -165,7 +167,10 @@ class AskpassServer {
     handler: (prompt: string, confirm: boolean) => Promise<string | null>,
   ): Promise<AskpassServer> {
     const expected = randomBytes(32).toString("base64url");
+    const bridgeSockets = new Set<Socket>();
     const server = createServer((socket) => {
+      bridgeSockets.add(socket);
+      socket.once("close", () => bridgeSockets.delete(socket));
       socket.setEncoding("utf8");
       socket.setTimeout(5000);
       let data = "";
@@ -201,12 +206,14 @@ class AskpassServer {
     });
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("SSH prompt bridge failed");
-    const bridge = new AskpassServer(server, address.port);
+    const bridge = new AskpassServer(server, address.port, bridgeSockets);
     bridge.secret = expected;
     return bridge;
   }
 
   close(): void {
+    for (const socket of this.sockets) socket.destroy();
+    this.sockets.clear();
     this.server.close();
   }
 }

@@ -1,17 +1,19 @@
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import {
+  chmod,
   lstat,
   mkdir,
   open,
   readFile,
   readdir,
   realpath,
+  rename,
   rm,
   stat,
-  writeFile,
 } from "node:fs/promises";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { randomBytes } from "node:crypto";
 import type {
   GitChangedFile,
   GitDiffIndex,
@@ -442,6 +444,33 @@ export async function readHostFile(
   return bytes.toString("utf8");
 }
 
+export async function writeHostTextAtomic(path: string, content: string): Promise<void> {
+  const temporary = join(
+    dirname(path),
+    `.${basename(path)}.monocode-${process.pid}-${randomBytes(8).toString("hex")}.tmp`,
+  );
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    handle = await open(temporary, "wx");
+    await handle.writeFile(content, "utf8");
+    await handle.sync();
+    const existing = await stat(path).catch(() => undefined);
+    if (existing) await chmod(temporary, existing.mode & 0o777);
+    await handle.close();
+    handle = undefined;
+    await rename(temporary, path);
+    const directory = await open(dirname(path), "r").catch(() => undefined);
+    if (directory) {
+      await directory.sync().catch(() => undefined);
+      await directory.close().catch(() => undefined);
+    }
+  } catch (reason) {
+    await handle?.close().catch(() => undefined);
+    await rm(temporary, { force: true });
+    throw reason;
+  }
+}
+
 export async function writeHostFile(
   root: string,
   input: unknown,
@@ -459,7 +488,7 @@ export async function writeHostFile(
   const current = await readHostFile(root, input);
   if (current !== expected)
     throw new Error("File changed on the host; reload before saving");
-  await writeFile(path, content, "utf8");
+  await writeHostTextAtomic(path, content);
 }
 
 /** Create a new file or folder under an existing workspace directory. */

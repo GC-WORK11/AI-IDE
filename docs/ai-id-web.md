@@ -19,6 +19,8 @@ Useful environment variables:
 - `AI_ID_DIST_DIR`: built static files (default `dist`).
 - `AI_ID_HOST_PACKAGES`: directory containing `host-packages.json` and host tarballs for SSH bootstrap.
 - `AI_ID_SECURE_COOKIES=1`: require HTTPS cookies behind a TLS proxy.
+- `AI_ID_TRUSTED_TLS_PROXY=1`: the non-loopback listener is behind a TLS-terminating proxy; also enables Secure cookies.
+- `AI_ID_ALLOW_INSECURE_HTTP=1`: deliberate plaintext private-network deployment. Without one of these two flags, AI ID refuses to bind a non-loopback plaintext listener.
 
 ## Security posture
 

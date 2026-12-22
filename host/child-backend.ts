@@ -348,6 +348,9 @@ export class HostChildBackend implements ChildBackend {
       .filter(Boolean)
       .join(delimiter);
     if (this.closing) throw new Error("Host is stopping");
+    const childEnv: NodeJS.ProcessEnv = { ...process.env, PATH: mergedPath || inheritedPath, MONOCODE_HOST: "1" };
+    delete childEnv.AI_ID_ACCESS_TOKEN;
+    delete childEnv.AIID_ACCESS_TOKEN;
     const child = spawn(
       process.execPath,
       [
@@ -360,7 +363,7 @@ export class HostChildBackend implements ChildBackend {
         stdio: ["pipe", "pipe", "pipe", "pipe"],
         detached: process.platform !== "win32",
         windowsHide: true,
-        env: { ...process.env, PATH: mergedPath || inheritedPath, MONOCODE_HOST: "1" },
+        env: childEnv,
       },
     );
     this.children.set(id, child);

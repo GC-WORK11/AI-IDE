@@ -10,8 +10,11 @@ $hostPort = if ($env:MONOCODE_HOST_PORT) { [int] $env:MONOCODE_HOST_PORT } else 
 function Download-MonoCode([string] $Url, [string] $Destination) {
   Add-Type -AssemblyName System.Net.Http
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  $initialUri = [Uri] $Url
+  $loopbackDownload = $initialUri.Scheme -eq 'http' -and $initialUri.IsLoopback
   $handler = New-Object Net.Http.HttpClientHandler
   $handler.AllowAutoRedirect = $false
+  if ($loopbackDownload) { $handler.UseProxy = $false }
   $client = New-Object Net.Http.HttpClient($handler)
   $client.Timeout = [TimeSpan]::FromSeconds(180)
   try {
@@ -21,6 +24,7 @@ function Download-MonoCode([string] $Url, [string] $Destination) {
       $response = $client.GetAsync($uri).GetAwaiter().GetResult()
       try {
         if ([int]$response.StatusCode -ge 300 -and [int]$response.StatusCode -lt 400) {
+          if ($loopbackDownload) { throw 'The loopback host package channel must not redirect.' }
           if ($null -eq $response.Headers.Location) { throw 'Missing download redirect.' }
           $uri = New-Object Uri($uri, $response.Headers.Location)
           continue
@@ -49,6 +53,7 @@ try {
   if ($null -eq $lock) { throw 'Another host installation is running. Try again shortly.' }
   $pointer = Join-Path $base 'runtime-path'
   $existed = Test-Path -LiteralPath $pointer
+  $previousRuntime = if ($existed) { [IO.File]::ReadAllText($pointer).Trim() } else { '' }
   if (-not $existed -or $forceUpgrade) {
     $arch = $env:PROCESSOR_ARCHITEW6432
     if (-not $arch) { $arch = $env:PROCESSOR_ARCHITECTURE }
@@ -102,14 +107,31 @@ try {
   $runtime = [IO.File]::ReadAllText($pointer).Trim()
   $node = Join-Path $runtime 'node.exe'
   $entry = Join-Path $runtime 'host.mjs'
+  function Restore-PreviousMonoCodeHost {
+    if (-not ($existed -and $forceUpgrade -and $previousRuntime -and (Test-Path -LiteralPath (Join-Path $previousRuntime 'host.mjs')))) { return }
+    [IO.File]::WriteAllText($pointer, $previousRuntime, (New-Object Text.UTF8Encoding($false)))
+    $previousRuntimeName = Split-Path -Leaf $previousRuntime
+    $previousLauncher = "@echo off`r`nsetlocal DisableDelayedExpansion`r`n`"%~dp0..\runtime\$previousRuntimeName\node.exe`" `"%~dp0..\runtime\$previousRuntimeName\host.mjs`" %*`r`nexit /b %errorlevel%`r`n"
+    [IO.File]::WriteAllText((Join-Path $bin 'monocode-host.cmd'), $previousLauncher, [Text.Encoding]::ASCII)
+    $previousNode = Join-Path $previousRuntime 'node.exe'
+    $previousEntry = Join-Path $previousRuntime 'host.mjs'
+    & $previousNode $previousEntry service install --port $hostPort | Out-Null
+  }
+
   if ($existed -and $forceUpgrade) {
     & $node $entry service uninstall | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not stop the old host service.' }
   }
   & $node $entry service install --port $hostPort | Out-Null
-  if ($LASTEXITCODE -ne 0) { throw 'Host service setup failed. Check the error above and sign in to the Windows desktop as the SSH user.' }
+  if ($LASTEXITCODE -ne 0) {
+    Restore-PreviousMonoCodeHost
+    throw 'Host service setup failed. Check the error above and sign in to the Windows desktop as the SSH user.'
+  }
   & $node $entry connection-info
-  if ($LASTEXITCODE -ne 0) { throw 'The host did not report a connection.' }
+  if ($LASTEXITCODE -ne 0) {
+    Restore-PreviousMonoCodeHost
+    throw 'The host did not report a connection; restored the previous runtime when available.'
+  }
 } finally {
   if ($null -ne $lock) { $lock.Dispose() }
   if ($temporary -and (Test-Path -LiteralPath $temporary)) { Remove-Item -LiteralPath $temporary -Recurse -Force }

@@ -310,6 +310,7 @@ it.skipIf(process.platform === "win32")(
     })) as string;
     expect(copied).toBe(join(cwd, "renamed-link copy.txt"));
     expect(readFileSync(copied, "utf8")).toBe("real\n");
+    expect(lstatSync(copied).isSymbolicLink()).toBe(true);
 
     mkdirSync(join(cwd, "dest"));
     const moved = (await commands.run("move_path", {
@@ -323,5 +324,30 @@ it.skipIf(process.platform === "win32")(
     await commands.run("delete_path", { path: moved });
     expect(existsSync(moved)).toBe(false);
     expect(readFileSync(join(cwd, "real.txt"), "utf8")).toBe("real\n");
+
+    symlinkSync(join(cwd, "missing-target.txt"), join(cwd, "broken-link"));
+    await commands.run("delete_path", { path: join(cwd, "broken-link") });
+    expect(existsSync(join(cwd, "broken-link"))).toBe(false);
+    await expect(
+      commands.run("rename_path", { path: join(cwd, "real.txt"), name: "../escaped.txt" }),
+    ).rejects.toThrow("dot path");
   },
 );
+
+it("writes text atomically while preserving permissions and cleaning temporary files", async () => {
+  const { commands, repo } = fixture();
+  const { cwd, write } = repo();
+  write("atomic.txt", "before\n");
+  const file = join(cwd, "atomic.txt");
+  if (process.platform !== "win32") {
+    const { chmodSync, statSync, readdirSync } = await import("node:fs");
+    chmodSync(file, 0o750);
+    await commands.run("write_text_file", { path: file, content: "after\n" });
+    expect(readFileSync(file, "utf8")).toBe("after\n");
+    expect(statSync(file).mode & 0o777).toBe(0o750);
+    expect(readdirSync(cwd).some((name) => name.includes(".monocode-"))).toBe(false);
+  } else {
+    await commands.run("write_text_file", { path: file, content: "after\n" });
+    expect(readFileSync(file, "utf8")).toBe("after\n");
+  }
+});

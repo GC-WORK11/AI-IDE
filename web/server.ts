@@ -400,6 +400,11 @@ async function serveStatic(
   else createReadStream(selected).pipe(response);
 }
 
+function loopbackBindHost(host: string): boolean {
+  const value = host.trim().replace(/^\[|\]$/g, "").toLowerCase();
+  return value === "localhost" || value === "::1" || value.startsWith("127.");
+}
+
 export async function startWebServer(options: {
   port?: number;
   host?: string;
@@ -408,6 +413,17 @@ export async function startWebServer(options: {
 } = {}) {
   const dataDir = resolve(options.dataDir ?? process.env.AI_ID_DATA_DIR ?? join(homedir(), ".ai-id"));
   const distDir = resolve(options.distDir ?? process.env.AI_ID_DIST_DIR ?? "dist");
+  const requestedPort = options.port ?? Number(process.env.AI_ID_PORT ?? 3773);
+  const requestedBind = options.host ?? process.env.AI_ID_HOST ?? "127.0.0.1";
+  if (
+    !loopbackBindHost(requestedBind) &&
+    process.env.AI_ID_TRUSTED_TLS_PROXY !== "1" &&
+    process.env.AI_ID_ALLOW_INSECURE_HTTP !== "1"
+  ) {
+    throw new Error(
+      "Refusing plaintext non-loopback AI ID HTTP. Put it behind a TLS reverse proxy and set AI_ID_TRUSTED_TLS_PROXY=1, or set AI_ID_ALLOW_INSECURE_HTTP=1 for a deliberate private-network deployment.",
+    );
+  }
   await mkdir(dataDir, { recursive: true, mode: 0o700 });
   const providerCredentials = await loadProviderCredentials(dataDir);
   const host = await embeddedHost(dataDir);
@@ -436,7 +452,7 @@ export async function startWebServer(options: {
   };
   await connections.upsert(self);
   const access = await accessToken(dataDir);
-  const secureCookies = process.env.AI_ID_SECURE_COOKIES === "1";
+  const secureCookies = process.env.AI_ID_SECURE_COOKIES === "1" || process.env.AI_ID_TRUSTED_TLS_PROXY === "1";
   const eventClients = new Set<ServerResponse>();
   const broadcastEvent = (event: string, payload: unknown) => {
     const frame = `data: ${JSON.stringify({ event, payload })}\n\n`;
@@ -710,8 +726,8 @@ export async function startWebServer(options: {
   );
   server.keepAliveTimeout = 65_000;
 
-  const port = options.port ?? Number(process.env.AI_ID_PORT ?? 3773);
-  const bind = options.host ?? process.env.AI_ID_HOST ?? "127.0.0.1";
+  const port = requestedPort;
+  const bind = requestedBind;
   await new Promise<void>((resolvePromise, reject) => {
     server.once("error", reject);
     server.listen(port, bind, resolvePromise);

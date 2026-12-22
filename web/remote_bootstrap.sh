@@ -8,6 +8,8 @@ EXISTED=0
 [ -x "$ENTRY" ] && EXISTED=1
 FORCE_UPGRADE=${MONOCODE_HOST_FORCE_UPGRADE:-0}
 HOST_PORT=${MONOCODE_HOST_PORT:-3774}
+PREVIOUS_RUNTIME=""
+[ -f "$BASE/runtime-path" ] && PREVIOUS_RUNTIME=$(cat "$BASE/runtime-path" 2>/dev/null || true)
 
 case "$(uname -s)" in Darwin) OS=darwin ;; Linux) OS=linux ;; *) echo 'MonoCode Host supports Linux and macOS.' >&2; exit 1 ;; esac
 case "$(uname -m)" in arm64|aarch64) ARCH=arm64 ;; x86_64|amd64) ARCH=x64 ;; *) echo 'Unsupported host architecture.' >&2; exit 1 ;; esac
@@ -30,13 +32,30 @@ if [ ! -x "$ENTRY" ] || [ "$FORCE_UPGRADE" = 1 ]; then
   download() {
     attempt=0
     while [ "$attempt" -lt 10 ]; do
-      if command -v curl >/dev/null 2>&1; then
-        curl -fLsS --connect-timeout 15 --max-time 180 "$1" -o "$2" && return 0
-      elif command -v wget >/dev/null 2>&1; then
-        wget --timeout=180 -q -O "$2" "$1" && return 0
-      else
-        echo 'Install curl or wget on this host and reconnect.' >&2; exit 1
-      fi
+      case "$1" in
+        http://127.0.0.1:*)
+          if command -v curl >/dev/null 2>&1; then
+            curl -fSs --noproxy 127.0.0.1 --connect-timeout 15 --max-time 180 "$1" -o "$2" && return 0
+          elif command -v wget >/dev/null 2>&1; then
+            wget --no-proxy --max-redirect=0 --timeout=180 -q -O "$2" "$1" && return 0
+          else
+            echo 'Install curl or wget on this host and reconnect.' >&2; exit 1
+          fi
+          ;;
+        https://*)
+          if command -v curl >/dev/null 2>&1; then
+            curl -fLsS --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 "$1" -o "$2" && return 0
+          elif command -v wget >/dev/null 2>&1; then
+            wget --https-only --timeout=180 -q -O "$2" "$1" && return 0
+          else
+            echo 'Install curl or wget on this host and reconnect.' >&2; exit 1
+          fi
+          ;;
+        *)
+          echo 'Host downloads require HTTPS or a loopback SSH forward.' >&2
+          exit 1
+          ;;
+      esac
       attempt=$((attempt + 1))
       sleep 1
     done
@@ -84,8 +103,23 @@ SH
   mv "$TMP/launcher" "$ENTRY"
 fi
 
+rollback_upgrade() {
+  if [ "$EXISTED" = 1 ] && [ "$FORCE_UPGRADE" = 1 ] && [ -n "$PREVIOUS_RUNTIME" ] && [ -x "$PREVIOUS_RUNTIME/monocode-host" ]; then
+    printf '%s' "$PREVIOUS_RUNTIME" > "$BASE/runtime-path"
+    "$ENTRY" service install --port "$HOST_PORT" >/dev/null 2>&1 || true
+  fi
+}
+
 if [ "$EXISTED" = 1 ] && [ "$FORCE_UPGRADE" = 1 ]; then
   "$ENTRY" service uninstall >/dev/null
 fi
-"$ENTRY" service install --port "$HOST_PORT" >/dev/null
-"$ENTRY" connection-info
+if ! "$ENTRY" service install --port "$HOST_PORT" >/dev/null; then
+  rollback_upgrade
+  echo 'MonoCode Host service setup failed.' >&2
+  exit 1
+fi
+if ! "$ENTRY" connection-info; then
+  rollback_upgrade
+  echo 'MonoCode Host did not report a connection; restored the previous runtime when available.' >&2
+  exit 1
+fi

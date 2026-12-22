@@ -278,3 +278,42 @@ setInterval(() => {}, 1000);
     });
   }
 }, 10_000);
+
+it("does not pass the AI ID web access token to provider processes", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "monocode-provider-env-"));
+  const file = join(directory, "provider.cjs");
+  writeFileSync(
+    file,
+    `console.log(JSON.stringify({ token: process.env.AI_ID_ACCESS_TOKEN ?? null, legacy: process.env.AIID_ACCESS_TOKEN ?? null, other: process.env.MONOCODE_ENV_TEST ?? null }));
+setInterval(() => {}, 1000);
+`,
+  );
+  process.env.AI_ID_ACCESS_TOKEN = "web-access-secret";
+  process.env.AIID_ACCESS_TOKEN = "legacy-web-access-secret";
+  process.env.MONOCODE_ENV_TEST = "preserved";
+  const backend = new HostChildBackend();
+  let seen: { token: string | null; legacy: string | null; other: string | null } | undefined;
+  const stopListening = await backend.listen<{ line: string }>("harness-stdout", ({ payload }) => {
+    try {
+      seen = JSON.parse(payload.line);
+    } catch {
+      // Ignore provider noise.
+    }
+  });
+  try {
+    await backend.invoke("harness_spawn", {
+      sessionId: "env-check",
+      command: file,
+      args: [],
+      cwd: directory,
+    });
+    await vi.waitFor(() => expect(seen).toEqual({ token: null, legacy: null, other: "preserved" }));
+  } finally {
+    stopListening();
+    await backend.close();
+    delete process.env.AI_ID_ACCESS_TOKEN;
+    delete process.env.AIID_ACCESS_TOKEN;
+    delete process.env.MONOCODE_ENV_TEST;
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

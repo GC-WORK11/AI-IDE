@@ -126,3 +126,9 @@ test("serves only requested file icon glyphs", async () => {
   expect(icons.folder).toContain("<svg");
   expect(icons.missing).toContain("<svg");
 });
+
+test("refuses accidental plaintext non-loopback deployment before starting a host", async () => {
+  await expect(
+    startWebServer({ port: 0, host: "0.0.0.0", dataDir: join(root, "public-data"), distDir: join(root, "dist") }),
+  ).rejects.toThrow("AI_ID_TRUSTED_TLS_PROXY");
+});

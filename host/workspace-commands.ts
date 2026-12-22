@@ -8,7 +8,6 @@ import {
   rename,
   rm,
   stat,
-  writeFile,
 } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -28,6 +27,7 @@ import {
   listHostFiles,
   searchHostContent,
   workspacePath,
+  writeHostTextAtomic,
 } from "./workspace";
 import * as github from "./github";
 
@@ -339,14 +339,26 @@ export class WorkspaceCommands {
     return { root, path: await existingPath(root, rel, allowRoot) };
   }
 
-  /** Validate the canonical target, then return the directory entry the user
-   * named. Rename/delete/move act on a symlink itself, matching the desktop. */
-  private async existingEntry(input: unknown, allowRoot = false): Promise<string> {
-    await this.existing(input, allowRoot);
-    const path = resolve(String(input));
-    if (path.split(/[\\/]/).some((part) => part.toLowerCase() === ".git"))
+  /** Existing mutation source whose final component stays lexical: deleting,
+   * renaming or moving a symlink changes the link, never its target. Parent
+   * directories are still realpath-contained, so traversal cannot escape. */
+  private async existingEntry(input: unknown, allowRoot = false): Promise<{ root: string; path: string }> {
+    if (
+      typeof input !== "string" ||
+      !isAbsolute(input) ||
+      input.length > 4096 ||
+      input.includes("\0")
+    )
+      throw new Error("Invalid workspace path");
+    const clean = resolve(input);
+    if (clean.split(/[\\/]/).some((part) => part.toLowerCase() === ".git"))
       throw new Error("Path is outside the workspace");
-    return path;
+    const parent = await this.locate(dirname(clean));
+    const rel = join(parent.relative, basename(clean));
+    const path = workspacePath(parent.root, rel, allowRoot);
+    if (!(await lstat(path).then(() => true, () => false)))
+      throw new Error(`${clean}: No such file or directory`);
+    return { root: parent.root, path };
   }
 
   private async listDir(input: unknown): Promise<FsEntry[]> {
@@ -424,13 +436,7 @@ export class WorkspaceCommands {
     const path = workspacePath(root, rel);
     if (await stat(path).then((info) => info.isDirectory(), () => false))
       throw new Error("Cannot save text to a directory.");
-    // Replace atomically, as the local command does.
-    const temporary = `${path}.monocode-${process.pid}-${Date.now()}`;
-    await writeFile(temporary, content, "utf8");
-    await rename(temporary, path).catch(async (reason) => {
-      await rm(temporary, { force: true });
-      throw reason;
-    });
+    await writeHostTextAtomic(path, content);
   }
 
   private async statFiles(input: unknown): Promise<FileMtime[]> {
@@ -471,8 +477,12 @@ export class WorkspaceCommands {
       name.includes("\0")
     )
       throw new Error("A file or folder name must be provided.");
-    const { root } = await this.existing(input);
-    const from = await this.existingEntry(input);
+    for (const segment of name.replace(/\\/g, "/").split("/")) {
+      if (!segment) continue;
+      if (segment === "." || segment === ".." || segment.length > 255 || /\s$/.test(segment))
+        throw new Error("A file or folder name cannot contain a dot path, a long segment, or trailing whitespace.");
+    }
+    const { root, path: from } = await this.existingEntry(input);
     const target = joined(dirname(input as string), name);
     const { root: targetRoot, relative: rel } = await this.locate(target);
     if (targetRoot !== root)
@@ -489,25 +499,24 @@ export class WorkspaceCommands {
   }
 
   private async delete(input: unknown): Promise<void> {
-    await rm(await this.existingEntry(input), { recursive: true });
+    await rm((await this.existingEntry(input)).path, { recursive: true });
   }
 
   private async destination(from: unknown, destParent: unknown) {
-    const source = await this.existing(from);
-    const entry = await this.existingEntry(from);
+    const entry = (await this.existingEntry(from)).path;
     const parent = await this.existing(destParent, true);
     if (!(await stat(parent.path)).isDirectory())
       throw new Error(`${String(destParent)} is not a folder`);
     if (
-      (await stat(source.path)).isDirectory() &&
-      !relative(source.path, parent.path).startsWith("..")
+      (await lstat(entry)).isDirectory() &&
+      !relative(entry, parent.path).startsWith("..")
     )
       throw new Error("Cannot paste a folder into itself.");
-    return { source: source.path, entry, parent: parent.path };
+    return { entry, parent: parent.path };
   }
 
   private async copy(from: unknown, destParent: unknown): Promise<string> {
-    const { source, entry, parent } = await this.destination(from, destParent);
+    const { entry, parent } = await this.destination(from, destParent);
     const name = basename(entry);
     const ext = extname(name);
     const stem = ext ? name.slice(0, -ext.length) : name;
@@ -516,16 +525,16 @@ export class WorkspaceCommands {
         n === 0 ? name : n === 1 ? `${stem} copy${ext}` : `${stem} copy ${n}${ext}`;
       const to = resolve(parent, candidate);
       if (await lstat(to).then(() => true, () => false)) continue;
-      await cp(source, to, { recursive: true, errorOnExist: true });
+      await cp(entry, to, { recursive: true, errorOnExist: true, force: false });
       return joined(destParent as string, candidate);
     }
   }
 
   private async move(from: unknown, destParent: unknown): Promise<string> {
-    const { source, entry, parent } = await this.destination(from, destParent);
+    const { entry, parent } = await this.destination(from, destParent);
     const name = basename(entry);
     const to = resolve(parent, name);
-    if (to === source || to === entry) return from as string;
+    if (to === entry) return from as string;
     if (await lstat(to).then(() => true, () => false))
       throw new Error(alreadyExists(name));
     await rename(entry, to);
