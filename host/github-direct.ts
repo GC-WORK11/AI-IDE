@@ -278,7 +278,7 @@ async function statusCheckRollup(token: string, repo: string, sha: string): Prom
   const [owner, name] = splitRepo(repo);
   const nodes: any[] = [];
   let after: string | null = null;
-  for (let page = 0; page < 10; page++) {
+  for (;;) {
     const result = JSON.parse(await graphql(
       token,
       `query($owner:String!,$name:String!,$oid:GitObjectID!,$after:String){
