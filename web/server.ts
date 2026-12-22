@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { spawn } from "node:child_process";
 import { createReadStream, existsSync } from "node:fs";
 import { mkdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
@@ -65,6 +66,106 @@ function materialFileIcon(pack: MaterialIconPack, fileName: string): string {
   return "file";
 }
 
+type GithubDeviceJob = {
+  id: string;
+  deviceCode: string;
+  userCode: string;
+  verificationUri: string;
+  expiresAt: number;
+  intervalMs: number;
+  nextPollAt: number;
+  done: boolean;
+  error?: string;
+};
+
+const githubDeviceJobs = new Map<string, GithubDeviceJob>();
+const GITHUB_CLI_OAUTH_CLIENT_ID = "178c6fc778ccc68e1d6a";
+const GITHUB_DEVICE_SCOPE = "repo read:org workflow";
+
+function githubClientId(): string {
+  return process.env.AI_ID_GITHUB_CLIENT_ID || GITHUB_CLI_OAUTH_CLIENT_ID;
+}
+
+async function githubForm<T>(url: string, fields: Record<string, string>): Promise<T> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      accept: "application/json",
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams(fields),
+  });
+  const value = await response.json().catch(() => ({})) as T & { error?: string; error_description?: string };
+  if (!response.ok || value.error) {
+    throw new Error(value.error_description ?? value.error ?? `GitHub returned HTTP ${response.status}`);
+  }
+  return value;
+}
+
+function runGhWithToken(token: string): Promise<void> {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(
+      "gh",
+      ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--with-token"],
+      {
+        env: { ...process.env, GH_PROMPT_DISABLED: "1" },
+        stdio: ["pipe", "ignore", "pipe"],
+        windowsHide: true,
+      },
+    );
+    let stderr = "";
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code === 0) resolvePromise();
+      else reject(new Error(stderr.trim() || `gh auth login exited ${code}`));
+    });
+    child.stdin.end(`${token}
+`);
+  });
+}
+
+function runGh(args: string[]): Promise<void> {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn("gh", args, {
+      env: { ...process.env, GH_PROMPT_DISABLED: "1" },
+      stdio: ["ignore", "ignore", "pipe"],
+      windowsHide: true,
+    });
+    let stderr = "";
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code === 0) resolvePromise();
+      else reject(new Error(stderr.trim() || `gh ${args[0]} exited ${code}`));
+    });
+  });
+}
+
+async function finishGithubDeviceJob(job: GithubDeviceJob): Promise<void> {
+  const value = await githubForm<{ access_token?: string; error?: string }>(
+    "https://github.com/login/oauth/access_token",
+    {
+      client_id: githubClientId(),
+      device_code: job.deviceCode,
+      grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+    },
+  ).catch((error: unknown) => {
+    throw error;
+  });
+  if (!value.access_token) throw new Error("GitHub did not return an access token");
+  await runGhWithToken(value.access_token);
+  await runGh(["auth", "setup-git", "--hostname", "github.com"]).catch(() => undefined);
+  job.done = true;
+  githubDeviceJobs.delete(job.id);
+}
+
 const PROVIDER_CREDENTIAL_ENV: Partial<Record<RemoteProvider, string>> = {
   claude: "ANTHROPIC_API_KEY",
   codex: "OPENAI_API_KEY",
@@ -113,8 +214,8 @@ const MIME: Record<string, string> = {
   ".txt": "text/plain; charset=utf-8",
 };
 
-const LOGIN_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI ID</title><style>
-:root{color-scheme:dark}body{margin:0;min-height:100vh;display:grid;place-items:center;background:hsl(240 0% 9%);color:#eee;font:14px/system-ui,-apple-system,Segoe UI,sans-serif}form{width:min(360px,calc(100vw - 32px));padding:24px;border:1px solid #ffffff1c;border-radius:16px;background:#ffffff08;box-shadow:0 24px 80px #0007}img{width:48px;height:48px}h1{margin:12px 0 4px;font-size:20px;font-weight:650}p{margin:0 0 18px;color:#aaa;line-height:1.45}input{box-sizing:border-box;width:100%;border:1px solid #ffffff24;border-radius:10px;background:#0003;color:#fff;padding:11px 12px;outline:none}input:focus{border-color:#7aa2ff}button{width:100%;margin-top:12px;border:0;border-radius:10px;background:#eef;color:#111;padding:11px 12px;font-weight:650;cursor:pointer}.error{min-height:18px;margin-top:10px;color:#ff8f8f;font-size:12px}</style></head><body><form method="post" action="/web/login"><img src="/monocode.png" alt=""><h1>AI ID</h1><p>Enter this server's access key. The key is printed in the server log on first start and stored in its private data directory.</p><input name="token" type="password" autocomplete="current-password" placeholder="Access key" required autofocus><button>Open AI ID</button><div class="error"></div><script>if(location.search.includes('bad'))document.querySelector('.error').textContent='That access key did not match.';document.querySelector('form').addEventListener('submit',async(e)=>{e.preventDefault();const token=new FormData(e.target).get('token');const r=await fetch('/web/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token})});location.href=r.ok?new URLSearchParams(location.search).get('next')||'/':'/login?bad=1'})</script></form></body></html>`;
+const LOGIN_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI-IDE</title><style>
+:root{color-scheme:dark}body{margin:0;min-height:100vh;display:grid;place-items:center;background:hsl(240 0% 9%);color:#eee;font:14px/system-ui,-apple-system,Segoe UI,sans-serif}form{width:min(360px,calc(100vw - 32px));padding:24px;border:1px solid #ffffff1c;border-radius:16px;background:#ffffff08;box-shadow:0 24px 80px #0007}img{width:48px;height:48px}h1{margin:12px 0 4px;font-size:20px;font-weight:650}p{margin:0 0 18px;color:#aaa;line-height:1.45}input{box-sizing:border-box;width:100%;border:1px solid #ffffff24;border-radius:10px;background:#0003;color:#fff;padding:11px 12px;outline:none}input:focus{border-color:#7aa2ff}button{width:100%;margin-top:12px;border:0;border-radius:10px;background:#eef;color:#111;padding:11px 12px;font-weight:650;cursor:pointer}.local{background:transparent;color:#eef;border:1px solid #ffffff24}.error{min-height:18px;margin-top:10px;color:#ff8f8f;font-size:12px}</style></head><body><form method="post" action="/web/login"><img src="/monocode.png" alt=""><h1>AI-IDE</h1><p>Enter this server's access key. The key is printed in the server log on first start and stored in its private data directory.</p><input name="token" type="password" autocomplete="current-password" placeholder="Access key" required autofocus><button>Open AI-IDE</button><button class="local" type="button" id="local">Continue on this machine</button><div class="error"></div><script>if(location.search.includes('bad'))document.querySelector('.error').textContent='That access key did not match.';document.getElementById('local').addEventListener('click',async()=>{const r=await fetch('/web/login-local',{method:'POST'});if(r.ok)location.href=new URLSearchParams(location.search).get('next')||'/';else document.querySelector('.error').textContent='Local one-click sign-in is unavailable here; use the access key.'});document.querySelector('form').addEventListener('submit',async(e)=>{e.preventDefault();const token=new FormData(e.target).get('token');const r=await fetch('/web/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token})});location.href=r.ok?new URLSearchParams(location.search).get('next')||'/':'/login?bad=1'})</script></form></body></html>`;
 
 type EmbeddedHost = {
   store: HostStore;
@@ -185,7 +286,7 @@ async function webDevice(store: HostStore, dataDir: string): Promise<{ token: st
     // Reissue below. A lost credential never locks out the server because it
     // can issue itself a replacement device credential locally.
   }
-  const device = store.issueDevice("AI ID web server");
+  const device = store.issueDevice("AI-IDE web server");
   await writeFile(file, JSON.stringify({ id: device.id, token: device.token }), { mode: 0o600 });
   return { token: device.token };
 }
@@ -206,6 +307,10 @@ async function accessToken(dataDir: string): Promise<{ token: string; generated:
   const token = randomBytes(32).toString("base64url");
   await writeFile(file, `${token}\n`, { mode: 0o600 });
   return { token, generated: true };
+}
+
+function loopbackSocketAddress(address: string | undefined): boolean {
+  return address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1";
 }
 
 function cookies(request: IncomingMessage): Map<string, string> {
@@ -425,7 +530,7 @@ export async function startWebServer(options: {
     process.env.AI_ID_ALLOW_INSECURE_HTTP !== "1"
   ) {
     throw new Error(
-      "Refusing plaintext non-loopback AI ID HTTP. Put it behind a TLS reverse proxy and set AI_ID_TRUSTED_TLS_PROXY=1, or set AI_ID_ALLOW_INSECURE_HTTP=1 for a deliberate private-network deployment.",
+      "Refusing plaintext non-loopback AI-IDE HTTP. Put it behind a TLS reverse proxy and set AI_ID_TRUSTED_TLS_PROXY=1, or set AI_ID_ALLOW_INSECURE_HTTP=1 for a deliberate private-network deployment.",
     );
   }
   await mkdir(dataDir, { recursive: true, mode: 0o700 });
@@ -487,7 +592,7 @@ export async function startWebServer(options: {
         return connections.connect(String(args.name ?? ""), String(args.url ?? ""), String(args.token ?? ""));
       case "remote_disconnect": {
         const machineId = String(args.machineId ?? "");
-        if (machineId === "local") throw new Error("The embedded AI ID machine cannot be disconnected.");
+        if (machineId === "local") throw new Error("The embedded AI-IDE machine cannot be disconnected.");
         return connections.disconnect(machineId);
       }
       case "remote_request":
@@ -515,6 +620,62 @@ export async function startWebServer(options: {
       case "remote_ssh_cancel":
         connections.sshJob(String(args.jobId ?? "")).cancel();
         return null;
+      case "git_github_connect_begin": {
+        const value = await githubForm<{
+          device_code: string;
+          user_code: string;
+          verification_uri: string;
+          expires_in: number;
+          interval: number;
+        }>("https://github.com/login/device/code", {
+          client_id: githubClientId(),
+          scope: GITHUB_DEVICE_SCOPE,
+        });
+        const job: GithubDeviceJob = {
+          id: randomBytes(12).toString("base64url"),
+          deviceCode: value.device_code,
+          userCode: value.user_code,
+          verificationUri: value.verification_uri,
+          expiresAt: Date.now() + value.expires_in * 1000,
+          intervalMs: Math.max(1, value.interval) * 1000,
+          nextPollAt: Date.now(),
+          done: false,
+        };
+        githubDeviceJobs.set(job.id, job);
+        return {
+          jobId: job.id,
+          userCode: job.userCode,
+          verificationUri: job.verificationUri,
+          expiresAt: job.expiresAt,
+        };
+      }
+      case "git_github_connect_poll": {
+        const job = githubDeviceJobs.get(String(args.jobId ?? ""));
+        if (!job) throw new Error("GitHub sign-in is no longer active");
+        if (Date.now() > job.expiresAt) {
+          githubDeviceJobs.delete(job.id);
+          throw new Error("GitHub sign-in expired; start again");
+        }
+        if (Date.now() < job.nextPollAt) return { status: "pending" };
+        job.nextPollAt = Date.now() + job.intervalMs;
+        try {
+          await finishGithubDeviceJob(job);
+          return { status: "connected" };
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (/authorization_pending/i.test(message)) return { status: "pending" };
+          if (/slow_down/i.test(message)) {
+            job.intervalMs += 5_000;
+            return { status: "pending" };
+          }
+          githubDeviceJobs.delete(job.id);
+          throw new Error(message);
+        }
+      }
+      case "git_github_connect_cancel": {
+        githubDeviceJobs.delete(String(args.jobId ?? ""));
+        return null;
+      }
       case "file_icons": {
         if (!Array.isArray(args.entries) || args.entries.length > 300) throw new Error("Invalid file icons request");
         const entries = args.entries.map((entry) => {
@@ -553,7 +714,7 @@ export async function startWebServer(options: {
         const provider = String(args.provider ?? "") as RemoteProvider;
         const env = PROVIDER_CREDENTIAL_ENV[provider];
         const value = String(args.value ?? "").trim();
-        if (!env) throw new Error("This provider does not accept an API key in AI ID yet.");
+        if (!env) throw new Error("This provider does not accept an API key in AI-IDE yet.");
         if (!value || value.length > 4096 || /[\r\n\0]/.test(value)) throw new Error("Enter a valid API key.");
         providerCredentials[provider] = value;
         process.env[env] = value;
@@ -563,7 +724,7 @@ export async function startWebServer(options: {
       case "ai_id_provider_credential_delete": {
         const provider = String(args.provider ?? "") as RemoteProvider;
         const env = PROVIDER_CREDENTIAL_ENV[provider];
-        if (!env) throw new Error("This provider does not accept an API key in AI ID yet.");
+        if (!env) throw new Error("This provider does not accept an API key in AI-IDE yet.");
         delete providerCredentials[provider];
         delete process.env[env];
         await saveProviderCredentials(dataDir, providerCredentials);
@@ -642,6 +803,20 @@ export async function startWebServer(options: {
           login(response, url.searchParams.has("bad"));
           return;
         }
+        if (url.pathname === "/web/login-local" && request.method === "POST") {
+          const trustedProxy = process.env.AI_ID_TRUSTED_TLS_PROXY === "1";
+          const enabled = process.env.AI_ID_DISABLE_LOCAL_LOGIN !== "1";
+          if (!enabled || trustedProxy || !loopbackSocketAddress(request.socket.remoteAddress)) {
+            sendJson(response, 403, { error: "Local sign-in is unavailable" });
+            return;
+          }
+          response.writeHead(204, {
+            "Set-Cookie": `${COOKIE}=${encodeURIComponent(access.token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000${secureCookies ? "; Secure" : ""}`,
+            "Cache-Control": "no-store",
+          });
+          response.end();
+          return;
+        }
         if (url.pathname === "/web/login" && request.method === "POST") {
           const key = loginKey(request);
           if (loginLimited(key)) {
@@ -677,7 +852,7 @@ export async function startWebServer(options: {
           return;
         }
         if (url.pathname === "/web/bootstrap") {
-          sendJson(response, 200, { name: "AI ID", version, machine: hostname() });
+          sendJson(response, 200, { name: "AI-IDE", version, machine: hostname() });
           return;
         }
         if (url.pathname === "/web/events" && request.method === "GET") {
@@ -690,6 +865,43 @@ export async function startWebServer(options: {
           response.write("retry: 1000\n\n");
           eventClients.add(response);
           request.on("close", () => eventClients.delete(response));
+          return;
+        }
+        if (url.pathname === "/web/invoke-batch" && request.method === "POST") {
+          if (request.headers["x-ai-id-request"] !== "1") {
+            sendJson(response, 403, { error: "Unsupported request origin" });
+            return;
+          }
+          const input = await readBody(request);
+          if (!Array.isArray(input.requests) || input.requests.length > 100)
+            throw new Error("Invalid web command batch");
+          const results = await Promise.all(input.requests.map(async (item: unknown) => {
+            if (
+              !item ||
+              typeof item !== "object" ||
+              Array.isArray(item) ||
+              typeof (item as { command?: unknown }).command !== "string" ||
+              (item as { command: string }).command.length > 160
+            ) {
+              return { error: "Invalid web command" };
+            }
+            const command = (item as { command: string }).command;
+            const args = (item as { args?: unknown }).args ?? {};
+            try {
+              const result = await invoke(
+                command,
+                typeof args === "object" && args !== null && !Array.isArray(args)
+                  ? (args as Record<string, unknown>)
+                  : {},
+              );
+              return { result: result ?? null };
+            } catch (error) {
+              const message = error instanceof Error ? error.message : String(error);
+              if (!command.startsWith("harness_resolve_")) console.warn(`[invoke:${command}] ${message}`);
+              return { error: message };
+            }
+          }));
+          sendJsonCompressed(request, response, 200, { result: results });
           return;
         }
         if (url.pathname === "/web/invoke" && request.method === "POST") {
@@ -749,7 +961,7 @@ export async function startWebServer(options: {
   const shownHost = bind === "0.0.0.0" || bind === "::" ? "127.0.0.1" : bind;
   const bound = server.address();
   const actualPort = typeof bound === "object" && bound ? bound.port : port;
-  console.log(`AI ID ${version} listening on http://${shownHost}:${actualPort}`);
+  console.log(`AI-IDE ${version} listening on http://${shownHost}:${actualPort}`);
   console.log(`Providers: available through the embedded host`);
   if (access.generated) {
     console.log(`Access key: ${access.token}`);

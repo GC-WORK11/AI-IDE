@@ -229,7 +229,7 @@ export class SshJob {
   constructor() {
     this.viewValue = {
       id: randomUUID(),
-      message: "Connecting to SSH and setting up MonoCode Host…",
+      message: "Connecting to SSH and setting up AI-IDE Host…",
       prompt: null,
       done: false,
       error: null,
@@ -652,7 +652,7 @@ export class WebConnections {
   }
 
   private pairingScript(platform: "unix" | "windows", name: string): string {
-    const device = name.trim() || `AI ID on ${hostname()}`;
+    const device = name.trim() || `AI-IDE on ${hostname()}`;
     if (platform === "unix")
       return `set -eu\n"$HOME/.monocode-host/bin/monocode-host" pair --name ${shellQuote(device)} --json\n`;
     return `$ErrorActionPreference = 'Stop'\n$base = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.monocode-host'\n$runtime = [IO.File]::ReadAllText((Join-Path $base 'runtime-path')).Trim()\n& (Join-Path $runtime 'node.exe') (Join-Path $runtime 'host.mjs') pair --name ${powershellQuote(device)} --json\nif ($LASTEXITCODE -ne 0) { throw 'Host pairing failed.' }\n`;
@@ -704,7 +704,7 @@ export class WebConnections {
     existing?: StoredMachine,
   ): Promise<Machine> {
     const platform = await this.detectPlatform(target, port, job);
-    job.message(upgrade ? "Updating MonoCode Host…" : "Installing MonoCode Host…");
+    job.message(upgrade ? "Updating AI-IDE Host…" : "Installing AI-IDE Host…");
     const remotePort = existing?.ssh?.remotePort ?? 3774;
     let packageJob: { port: number; nonce: string; close(): Promise<void> } | undefined;
     let packageBase: string | undefined;
@@ -738,7 +738,7 @@ export class WebConnections {
       );
     } catch (error) {
       if (packageJob && /remote forwarding|forwarding failed|ExitOnForwardFailure/i.test(String(error)))
-        throw new Error("This SSH server disabled remote TCP forwarding. Enable AllowTcpForwarding for this user or use an AI ID build reachable directly from the host.");
+        throw new Error("This SSH server disabled remote TCP forwarding. Enable AllowTcpForwarding for this user or use an AI-IDE build reachable directly from the host.");
       throw error;
     } finally {
       await packageJob?.close();
@@ -746,7 +746,7 @@ export class WebConnections {
     const info = this.parseLastJson<{ port: number }>(bootstrap, "host state");
     if (!Number.isInteger(info.port) || info.port < 1 || info.port > 65535)
       throw new Error("The remote host returned an invalid port");
-    job.message("Pairing this AI ID server…");
+    job.message("Pairing this AI-IDE server…");
     const pairOutput = await this.runScript(
       target,
       port,

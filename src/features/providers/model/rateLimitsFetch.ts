@@ -314,7 +314,7 @@ async function runCodexAccountRequest<T>(
           {
             clientInfo: {
               name: "monocode",
-              title: "MonoCode",
+              title: "AI-IDE",
               version: "0.1.0",
             },
             capabilities: { experimentalApi: true },

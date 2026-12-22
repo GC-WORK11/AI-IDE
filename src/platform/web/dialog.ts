@@ -16,6 +16,6 @@ export async function open(
   _options?: unknown,
 ): Promise<string | string[] | null> {
   // Browsers cannot grant a server-side absolute folder path through a native
-  // picker. AI ID's remote project dialog browses host folders instead.
+  // picker. AI-IDE's remote project dialog browses host folders instead.
   return null;
 }

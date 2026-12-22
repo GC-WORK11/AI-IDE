@@ -1,6 +1,6 @@
-# Monocode Native 0.16.0-preview.14
+# AI-IDE Native 0.16.0-preview.14
 
-This experimental Monocode Native preview is built with Rust + GPUI. React/Tauri remains the production app.
+This experimental AI-IDE Native preview is built with Rust + GPUI. React/Tauri remains the production app.
 
 ## Changes since preview 13
 
@@ -37,7 +37,7 @@ This experimental Monocode Native preview is built with Rust + GPUI. React/Tauri
 - Streaming reply updates share the animation clock's redraws while it is running. Sized CoreText fonts are cached, and per-frame notification checks avoid copying preferences, reducing repeated rendering work.
 - macOS windows keep retrying outstanding frame requests after a display-link stall, including when recovery was temporarily blocked by occlusion or a missing screen. Hidden windows remain stopped.
 - Screenshot-thumbnail drops no longer rely on a two-buffer Metal layer that could block the main thread waiting for a drawable. The renderer also tracks whether drawn frames reached the screen and attempts recovery when an active window's frames go unshown.
-- GPUI warnings and macOS repaint diagnostics are saved to **`~/Library/Logs/Monocode Native/gpui.log`**, including slow renderer waits and frame summaries after file drops. The log rotates and suppresses repeated messages.
+- GPUI warnings and macOS repaint diagnostics are saved to **`~/Library/Logs/AI-IDE Native/gpui.log`**, including slow renderer waits and frame summaries after file drops. The log rotates and suppresses repeated messages.
 
 ### Phone companion
 
@@ -55,13 +55,13 @@ Thanks to @keyCat and @Kaloyanes for their contributions since preview 13.
 
 ## Installation and testing
 
-Choose the download for your platform: macOS Apple Silicon or Intel, Windows x64, or Linux x64 (AppImage, Debian/Ubuntu `.deb`, or Fedora/Enterprise Linux `.rpm`). Install it alongside your existing Monocode application.
+Choose the download for your platform: macOS Apple Silicon or Intel, Windows x64, or Linux x64 (AppImage, Debian/Ubuntu `.deb`, or Fedora/Enterprise Linux `.rpm`). Install it alongside your existing AI-IDE application.
 
 **Testing status:** macOS is the primary tested platform. A Linux ARM64 source build was exercised in an Ubuntu VM with a graphics workaround, and a Windows 10 source build passed manual title-bar checks. The downloadable Linux x64 and Windows packages still need broader runtime testing. Native system notifications currently support macOS only. HTML panels and media support remain limited on Linux and Windows.
 
 Local automated checks, the native dependency audit, and the long-history CPU comparison are recorded in [verification](https://github.com/hardbeat920/monocode/blob/native-v0.16.0-preview.14/docs/native/verification.md).
 
-**Data:** this preview uses your existing Monocode database and saves changes there. Back up your Monocode data with the app closed before testing. Native preferences are stored separately. Avoid editing the same conversations in both apps at once.
+**Data:** this preview uses your existing AI-IDE database and saves changes there. Back up your AI-IDE data with the app closed before testing. Native preferences are stored separately. Avoid editing the same conversations in both apps at once.
 
 **Updates:** use Settings → General → About to check for updates and install the next native preview. Packaged upgrades still need runtime testing; if updating fails, download the new installer manually. Linux `.deb`/`.rpm` installs use the system authentication prompt (`pkexec`) to install the downloaded package. Cancelling authentication leaves the current version installed. Native previews receive native preview updates; production Tauri releases use their own feed.
 

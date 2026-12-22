@@ -2,7 +2,7 @@ import { newDefaultSession, type RuntimeMode } from "../../features/sessions/mod
 
 const companionUnavailable = () =>
   Promise.reject(
-    new Error("The MonoCode companion-phone workspace is not available in AI ID web"),
+    new Error("The AI-IDE companion-phone workspace is not available in AI-IDE web"),
   );
 
 export const mobileProjectId = (path: string) => encodeURIComponent(path);

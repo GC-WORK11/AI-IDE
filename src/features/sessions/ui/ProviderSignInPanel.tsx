@@ -44,7 +44,7 @@ export function ProviderSignInPanel({
         {complete
           ? "You can retry your last message now."
           : apiKeyProvider
-            ? `Paste an API key to continue using ${title}. It is stored only on this AI ID server.`
+            ? `Paste an API key to continue using ${title}. It is stored only on this AI-IDE server.`
             : `Sign in to continue using ${title}.`}
       </p>
       {apiKeyProvider && !complete ? (

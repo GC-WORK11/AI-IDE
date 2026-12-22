@@ -279,7 +279,7 @@ setInterval(() => {}, 1000);
   }
 }, 10_000);
 
-it("does not pass the AI ID web access token to provider processes", async () => {
+it("does not pass the AI-IDE web access token to provider processes", async () => {
   const directory = mkdtempSync(join(tmpdir(), "monocode-provider-env-"));
   const file = join(directory, "provider.cjs");
   writeFileSync(

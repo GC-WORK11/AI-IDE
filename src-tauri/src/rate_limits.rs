@@ -367,7 +367,7 @@ fn fetch_claude_usage_sync(config_dir: Option<PathBuf>) -> Result<ClaudeUsageFet
 
     // Claude Code owns this credential and rotates its refresh token. The
     // usage footer must remain read-only: independently refreshing here can
-    // race a live CLI (or another MonoCode window) and leave one process with
+    // race a live CLI (or another AI-IDE window) and leave one process with
     // a spent refresh token, which forces the user through sign-in again.
     // The access token lasts about 8 hours. With a refresh token present the
     // CLI renews it on its next run, so report stale usage, not a sign-out

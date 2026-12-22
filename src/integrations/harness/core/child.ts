@@ -576,7 +576,7 @@ export function inspectHarnessBinary(
   });
 }
 
-/** Runs the CLI's own self-update against the binary MonoCode uses. */
+/** Runs the CLI's own self-update against the binary AI-IDE uses. */
 export async function updateHarnessCli(
   provider: ConfigurableBinaryProvider,
 ): Promise<void> {

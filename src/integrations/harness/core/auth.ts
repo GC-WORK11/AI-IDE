@@ -48,7 +48,7 @@ const inflight = new Map<string, Promise<void>>();
 
 /**
  * Launch the provider's own login flow. The child owns browser opening and
- * credential storage; MonoCode only supervises its exit status. Duplicate
+ * credential storage; AI-IDE only supervises its exit status. Duplicate
  * clicks share one run so two OAuth flows cannot race each other.
  */
 export function loginHarness(
@@ -159,7 +159,7 @@ const WEB_API_KEY_PROVIDERS: Partial<Record<HarnessId, { label: string; help: st
   codex: { label: "OpenAI", help: "Create or copy an API key from platform.openai.com." },
 };
 
-/** Browser-hosted AI ID cannot open a desktop browser on the server. Store a
+/** Browser-hosted AI-IDE cannot open a desktop browser on the server. Store a
  * user-supplied provider key in the server's private data directory instead. */
 async function loginHarnessWeb(
   harness: HarnessId,
@@ -169,11 +169,11 @@ async function loginHarnessWeb(
   const provider = WEB_API_KEY_PROVIDERS[harness];
   if (!provider || (accountId && accountId !== "default")) {
     throw new Error(
-      `${HARNESS_TITLE[harness]} browser sign-in is not available in AI ID yet. Use a machine connection or provider CLI sign-in on the server.`,
+      `${HARNESS_TITLE[harness]} browser sign-in is not available in AI-IDE yet. Use a machine connection or provider CLI sign-in on the server.`,
     );
   }
   const value = credential?.trim() || window.prompt(
-    `${provider.label} API key\n\n${provider.help}\n\nThe key is stored only on this AI ID server and is never shown again.`,
+    `${provider.label} API key\n\n${provider.help}\n\nThe key is stored only on this AI-IDE server and is never shown again.`,
   );
   if (value == null) throw new Error("Sign-in cancelled.");
   await invoke("ai_id_provider_credential_set", {

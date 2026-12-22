@@ -11,7 +11,7 @@ export type {
 } from "../../app/model/releaseNotes";
 
 export function releaseNotesTitle(version: string): string {
-  return `What's new in AI ID ${version}`;
+  return `What's new in AI-IDE ${version}`;
 }
 
 // Web deployments replace assets atomically and have no desktop updater feed,

@@ -65,7 +65,7 @@ mod windows;
 mod worktree_lifecycle;
 mod worktrees;
 
-// Phase 1 seam: spawn / kill harness children per MonoCode thread.
+// Phase 1 seam: spawn / kill harness children per AI-IDE thread.
 // Adapters own the protocol; this host only supervises processes.
 
 /// Project directory for new sessions — prefer cwd, else home.
@@ -653,7 +653,7 @@ pub fn run() {
             project_logo::forget_logo_file,
         ])
         .build(context)
-        .expect("error while building MonoCode");
+        .expect("error while building AI-IDE");
 
     app.run(|handle, event| match event {
         #[cfg(target_os = "macos")]

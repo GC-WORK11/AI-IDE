@@ -1,6 +1,6 @@
-# AI ID web app
+# AI-IDE web app
 
-AI ID is MonoCode's existing React workspace hosted in a browser. The web server embeds the MonoCode host on the machine where it runs, so agent sessions, files, Git, GitHub, and provider CLIs execute there rather than in the browser.
+AI-IDE is AI-IDE's existing React workspace hosted in a browser. The web server embeds the AI-IDE host on the machine where it runs, so agent sessions, files, Git, GitHub, and provider CLIs execute there rather than in the browser.
 
 ## Build and run
 
@@ -20,17 +20,17 @@ Useful environment variables:
 - `AI_ID_HOST_PACKAGES`: directory containing `host-packages.json` and host tarballs for SSH bootstrap.
 - `AI_ID_SECURE_COOKIES=1`: require HTTPS cookies behind a TLS proxy.
 - `AI_ID_TRUSTED_TLS_PROXY=1`: the non-loopback listener is behind a TLS-terminating proxy; also enables Secure cookies.
-- `AI_ID_ALLOW_INSECURE_HTTP=1`: deliberate plaintext private-network deployment. Without one of these two flags, AI ID refuses to bind a non-loopback plaintext listener.
+- `AI_ID_ALLOW_INSECURE_HTTP=1`: deliberate plaintext private-network deployment. Without one of these two flags, AI-IDE refuses to bind a non-loopback plaintext listener.
 
 ## Security posture
 
-AI ID is a single-user trusted-operator control plane. Any valid web session can open arbitrary project folders on the server and run coding agents there. Do not expose it as multi-user shared hosting. Put it behind TLS and authentication-aware networking, keep the access key private, and use a firewall or private network/VPN for remote access.
+AI-IDE is a single-user trusted-operator control plane. Any valid web session can open arbitrary project folders on the server and run coding agents there. Do not expose it as multi-user shared hosting. Put it behind TLS and authentication-aware networking, keep the access key private, and use a firewall or private network/VPN for remote access.
 
 Provider API keys entered in the browser are stored only in `provider-credentials.json` inside the server's private data directory with owner-only file permissions. They are never returned to the browser. They currently apply to the embedded server host; SSH-connected machines should use provider CLIs or credentials already present on those machines.
 
 ## SSH machines
 
-Use the existing machine-connection flow in the project picker. AI ID can bootstrap a remote Linux/macOS/Windows host over SSH, pair it, and open a loopback SSH forward. When host packages are present, bootstrap uses a job-scoped reverse SSH forward and verifies the artifact SHA-256 before installing or upgrading the remote runtime. No inbound connection to the AI ID server is required.
+Use the existing machine-connection flow in the project picker. AI-IDE can bootstrap a remote Linux/macOS/Windows host over SSH, pair it, and open a loopback SSH forward. When host packages are present, bootstrap uses a job-scoped reverse SSH forward and verifies the artifact SHA-256 before installing or upgrading the remote runtime. No inbound connection to the AI-IDE server is required.
 
 Build the Linux host artifact for this checkout with:
 

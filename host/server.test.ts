@@ -423,6 +423,55 @@ describe("remote host API", () => {
     ).toBe(200);
   });
 
+  it("validates isolated text prompts before launching a provider", async () => {
+    const s = await setup();
+    expect(
+      (await s.call("text.prompt", { provider: "pi", cwd: s.directory, prompt: "x" }))
+        .value.error,
+    ).toContain("does not support");
+    expect(
+      (await s.call("text.prompt", { provider: "claude", cwd: "relative", prompt: "x" }))
+        .value.error,
+    ).toContain("Invalid text prompt");
+    expect(
+      (await s.call("text.prompt", { provider: "claude", cwd: s.directory, prompt: "" }))
+        .value.error,
+    ).toContain("Invalid text prompt");
+  });
+
+  it("long-polls session changes without a fixed polling delay", async () => {
+    const s = await setup();
+    const create = await s.call("commands.dispatch", {
+      type: "create",
+      commandId: "create-wait",
+      projectId: s.project.id,
+      harness: "codex",
+      model: "codex:test",
+      runtimeMode: "supervised",
+    });
+    const id = create.value.result.sessionId;
+    const revision = create.value.result.revision;
+    const started = Date.now();
+    const waiting = s.call("sessions.wait", {
+      sessionId: id,
+      revision,
+      timeoutMs: 2_000,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    s.engine.updateSession(id, { title: "changed while waiting" });
+    const changed = await waiting;
+    expect(Date.now() - started).toBeLessThan(750);
+    expect(changed.status).toBe(200);
+    expect(changed.value.result.kind).not.toBe("unchanged");
+
+    const timedOut = await s.call("sessions.wait", {
+      sessionId: id,
+      revision: s.store.session(id).revision,
+      timeoutMs: 50,
+    });
+    expect(timedOut.value.result.kind).toBe("unchanged");
+  });
+
   it("lets a desktop revoke only its own credential, keeping sessions", async () => {
     const s = await setup();
     const create = await s.call("commands.dispatch", {

@@ -31,10 +31,8 @@ export {
   bindHarnessSession,
   transferHarnessSessionAccount,
   refreshHarnessCatalogs,
-  generateHarnessTitle,
   generateHarnessCommitMessage,
   generateHarnessPrContent,
-  generateHarnessBranchName,
   canRunHarnessTextPrompt,
   runHarnessTextPrompt,
   stopHarnessTextPrompts,
@@ -47,12 +45,6 @@ export {
   probeHarnessAvailability,
   subscribeHarnessAvailability,
 } from "../../integrations/harness/core/availability";
-export {
-  generateCommitMessage,
-  generatePrContent,
-  pickTextHarness,
-  warmupText,
-} from "../../integrations/harness/core/textHarness";
 export type {
   ApprovalDecision,
   CompactContextInput,
@@ -78,10 +70,202 @@ export {
   supportsHarnessLogin,
 } from "../../integrations/harness/core/auth";
 
+import {
+  describeRemoteMachine,
+  remoteMachineFor,
+  remoteRequest,
+} from "../../features/connections/model/connections";
+import { parseRemotePath } from "../../features/connections/model/remoteProjects";
+import type { RemoteMachine, RemoteProvider } from "../../features/connections/model/protocol";
+import type { HarnessId } from "../../features/sessions/model/session";
+import {
+  buildBranchNamePrompt,
+  buildCommitMessagePrompt,
+  buildPrContentPrompt,
+  formatCommitMessage,
+  parseBranchName,
+  parseCommitMessage,
+  parsePrContent,
+  type PrContent,
+} from "../../features/source-control/model/gitText";
+import {
+  buildThreadTitlePrompt,
+  parseGeneratedSessionTitle,
+  type GeneratedSessionTitle,
+} from "../../features/sessions/model/sessionTitle";
+import {
+  gitRangeContext,
+  gitStagedContext,
+} from "../tauri/fs";
+
+const TEXT_PROVIDERS = ["claude", "cursor", "codex", "grok", "opencode"] as const;
+type TextProvider = (typeof TEXT_PROVIDERS)[number];
+const TEXT_TIMEOUT_MS = 90_000;
+
+function isTextProvider(value: string): value is TextProvider {
+  return (TEXT_PROVIDERS as readonly string[]).includes(value);
+}
+
+async function remoteTextMachine(cwd: string) {
+  const remote = parseRemotePath(cwd);
+  if (!remote)
+    throw new Error("AI-IDE browser sessions run on a connected machine.");
+  const machine = await remoteMachineFor(remote.environmentId);
+  if (!machine)
+    throw new Error("This project’s machine isn’t connected on this server.");
+  return { machine, hostCwd: remote.hostPath };
+}
+
+async function textProviderFor(
+  preferred: HarnessId | undefined,
+  machine: RemoteMachine,
+): Promise<TextProvider> {
+  const descriptor = await describeRemoteMachine(machine.id);
+  const available = new Set(descriptor.providers);
+  if (preferred && isTextProvider(preferred) && available.has(preferred as RemoteProvider))
+    return preferred;
+  for (const provider of TEXT_PROVIDERS) {
+    if (available.has(provider)) return provider;
+  }
+  throw new Error("No text-generation provider is available on this machine.");
+}
+
+async function runRemoteTextPrompt(input: {
+  harness?: HarnessId;
+  cwd: string;
+  prompt: string;
+  timeoutMs?: number;
+}): Promise<string> {
+  const { machine, hostCwd } = await remoteTextMachine(input.cwd);
+  const provider = await textProviderFor(input.harness, machine);
+  return remoteRequest<string>(machine.id, "text.prompt", {
+    provider,
+    cwd: hostCwd,
+    prompt: input.prompt,
+    timeoutMs: input.timeoutMs ?? TEXT_TIMEOUT_MS,
+  });
+}
+
+/** Pick the harness used for titles, commit messages, and PR text. */
+export function pickTextHarness(preferred?: HarnessId): HarnessId {
+  return preferred && isTextProvider(preferred) ? preferred : "claude";
+}
+
+export function warmupText(_cwd: string, _preferred?: HarnessId): Promise<void> {
+  return Promise.resolve();
+}
+
+export async function generateCommitMessage(
+  cwd: string,
+  preferred?: HarnessId,
+  signal?: AbortSignal,
+  paths?: readonly string[],
+): Promise<string> {
+  signal?.throwIfAborted();
+  const context = await gitStagedContext(cwd, paths);
+  signal?.throwIfAborted();
+  const output = await runRemoteTextPrompt({
+    harness: preferred,
+    cwd,
+    prompt: buildCommitMessagePrompt({
+      branch: context.branch,
+      stagedSummary: context.summary,
+      stagedPatch: context.patch,
+    }),
+    timeoutMs: TEXT_TIMEOUT_MS,
+  });
+  signal?.throwIfAborted();
+  const parsed = parseCommitMessage(output);
+  if (parsed) return formatCommitMessage(parsed);
+  const snippet = output.trim().replace(/\s+/g, " ").slice(0, 240);
+  throw new Error(
+    snippet
+      ? `Could not generate a commit message. Model replied: ${snippet}`
+      : "Could not generate a commit message. The provider returned no text.",
+  );
+}
+
+export async function generatePrContent(
+  cwd: string,
+  preferred?: HarnessId,
+): Promise<(PrContent & { base: string; head: string }) | null> {
+  const range = await gitRangeContext(cwd);
+  let parsed: PrContent | null = null;
+  try {
+    const output = await runRemoteTextPrompt({
+      harness: preferred,
+      cwd,
+      prompt: buildPrContentPrompt({
+        baseBranch: range.base,
+        headBranch: range.head,
+        commitSummary: range.commitSummary,
+        diffSummary: range.diffSummary,
+        diffPatch: range.diffPatch,
+      }),
+      timeoutMs: TEXT_TIMEOUT_MS,
+    });
+    parsed = parsePrContent(output);
+  } catch (error) {
+    console.debug("[ai-ide] pr content", error);
+  }
+  const title =
+    parsed?.title ||
+    range.commitSummary.split(/\r?\n/)[0]?.trim() ||
+    `Update ${range.head}`;
+  return {
+    title,
+    body: parsed?.body || range.commitSummary.trim(),
+    base: range.base,
+    head: range.head,
+  };
+}
+
+export async function generateHarnessBranchName(
+  harness: HarnessId,
+  cwd: string,
+  message: string,
+): Promise<string | null> {
+  try {
+    const output = await runRemoteTextPrompt({
+      harness,
+      cwd,
+      prompt: buildBranchNamePrompt(message),
+      timeoutMs: TEXT_TIMEOUT_MS,
+    });
+    return parseBranchName(output);
+  } catch (error) {
+    console.debug("[ai-ide] branch name", error);
+    return null;
+  }
+}
+
+export async function generateHarnessTitle(
+  harness: HarnessId,
+  input: {
+    sessionId: string;
+    cwd: string;
+    message: string;
+    providerAccountId?: string;
+  },
+): Promise<GeneratedSessionTitle | null> {
+  try {
+    const output = await runRemoteTextPrompt({
+      harness,
+      cwd: input.cwd,
+      prompt: buildThreadTitlePrompt(input.message),
+      timeoutMs: 45_000,
+    });
+    return parseGeneratedSessionTitle(output, input.message);
+  } catch (error) {
+    console.debug("[ai-ide] session title", error);
+    return null;
+  }
+}
+
 const unavailable = (name: string) =>
   Promise.reject(
     new Error(
-      `${name} is unavailable in AI ID web. Use a connected remote machine for agent sessions.`,
+      `${name} is unavailable in AI-IDE web. Use a connected remote machine for agent sessions.`,
     ),
   );
 const resolveUnavailable = () => Promise.resolve();

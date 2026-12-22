@@ -1,6 +1,6 @@
 # Build from source
 
-MonoCode supports macOS, Linux, and Windows. You need Node.js 20+ and a current stable Rust toolchain. Install and sign in to at least one agent CLI using [provider setup](providers.md).
+AI-IDE supports macOS, Linux, and Windows. You need Node.js 20+ and a current stable Rust toolchain. Install and sign in to at least one agent CLI using [provider setup](providers.md).
 
 ## Platform prerequisites
 
@@ -44,7 +44,7 @@ On EL 10, the setup helper enables EPEL 10 and CRB automatically, since the deve
 The build emits a `.rpm` under `target/release/bundle/rpm/`, installable with:
 
 ```bash
-sudo dnf install ./target/release/bundle/rpm/MonoCode-*.rpm
+sudo dnf install ./target/release/bundle/rpm/AI-IDE-*.rpm
 ```
 
 EL 9 and older are unsupported (`webkit2gtk4.1-devel` only exists in EPEL 10). The published release `.rpm` is built on Enterprise Linux 10 so it loads on Fedora and EL 10. See [Linux installation](install.md#fedora--enterprise-linux-packages) for release package installation and runtime repository setup.
@@ -74,7 +74,7 @@ The [release workflow](../.github/workflows/release.yml) packages the platform b
 
 Read [CONTRIBUTING.md](../CONTRIBUTING.md) for contribution guidelines and checks. The experimental remote host has its own [build and packaging instructions](remote-access.md#release-packaging).
 
-## Monocode Native preview
+## AI-IDE Native preview
 
 The experimental GPUI app uses a separate Cargo workspace. The production
 commands above continue to build React/Tauri.
@@ -84,7 +84,7 @@ Native commands do not need npm dependencies installed.
 
 ```sh
 npm run native:dev     # launch with a separate development database
-npm run native:build   # create an optimized app using installed MonoCode data
+npm run native:build   # create an optimized app using installed AI-IDE data
 npm run native:check   # run native checks
 ```
 
@@ -94,10 +94,10 @@ no hot reload or automatic rebuild on save. Ctrl+C stops the runner and app.
 The build command does not launch the app. On macOS, open the result with:
 
 ```sh
-open "crates/monocode-gpui/target/release/Monocode Native.app"
+open "crates/monocode-gpui/target/release/AI-IDE Native.app"
 ```
 
-The release app reads and writes your installed MonoCode data. It is locally
+The release app reads and writes your installed AI-IDE data. It is locally
 signed, without notarization or automatic updates. Linux/Windows GUI builds
 remain unverified.
 

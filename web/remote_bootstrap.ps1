@@ -7,7 +7,7 @@ $forceUpgrade = $env:MONOCODE_HOST_FORCE_UPGRADE -eq '1'
 $hostPort = if ($env:MONOCODE_HOST_PORT) { [int] $env:MONOCODE_HOST_PORT } else { 3774 }
 @@ACL@@
 
-function Download-MonoCode([string] $Url, [string] $Destination) {
+function Download-AI-IDE([string] $Url, [string] $Destination) {
   Add-Type -AssemblyName System.Net.Http
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
   $initialUri = [Uri] $Url
@@ -60,7 +60,7 @@ try {
     switch ($arch.ToUpperInvariant()) {
       'AMD64' { $target = 'win32-x64' }
       'ARM64' { $target = 'win32-arm64' }
-      default { throw 'MonoCode Host requires x64 or ARM64 Windows.' }
+      default { throw 'AI-IDE Host requires x64 or ARM64 Windows.' }
     }
     $expected = ''
     switch ($target.ToUpperInvariant()) {
@@ -74,17 +74,17 @@ try {
     $archive = Join-Path $temporary $filename
     $checksum = Join-Path $temporary 'checksum'
     try {
-      Download-MonoCode "$release/$filename" $archive
-      if (-not $expected) { Download-MonoCode "$release/$filename.sha256" $checksum }
+      Download-AI-IDE "$release/$filename" $archive
+      if (-not $expected) { Download-AI-IDE "$release/$filename.sha256" $checksum }
     } catch { throw "The Windows host package for version $version could not be downloaded. Install a release with host packages. $($_.Exception.Message)" }
     if (-not $expected) { $expected = ((Get-Content -LiteralPath $checksum -Raw).Trim() -split '\s+')[0] }
     if ($expected -notmatch '^[a-fA-F0-9]{64}$') { throw 'Invalid host package checksum.' }
-    if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) { throw 'MonoCode Host package checksum mismatch.' }
+    if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) { throw 'AI-IDE Host package checksum mismatch.' }
     $unpacked = Join-Path $temporary 'unpacked'
     Expand-Archive -LiteralPath $archive -DestinationPath $unpacked
     [IO.File]::WriteAllText((Join-Path $unpacked '.aiid-sha256'), $expected, [Text.Encoding]::ASCII)
     $actual = & (Join-Path $unpacked 'node.exe') (Join-Path $unpacked 'host.mjs') --version
-    if ($LASTEXITCODE -ne 0 -or $actual -ne $version) { throw 'MonoCode Host version mismatch.' }
+    if ($LASTEXITCODE -ne 0 -or $actual -ne $version) { throw 'AI-IDE Host version mismatch.' }
     $runtime = Join-Path $runtimeRoot ("$version-$target-" + [Guid]::NewGuid().ToString('N'))
     Move-Item -LiteralPath $unpacked -Destination $runtime
     $bin = Join-Path $base 'bin'

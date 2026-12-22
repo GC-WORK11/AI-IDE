@@ -1245,7 +1245,7 @@ function AddProjectButton({ onOpenFolder }: { onOpenFolder: () => void }) {
             className={item}
             onClick={() => {
               setOpen(false);
-              // Browser-hosted AI ID cannot open a native folder picker for a
+              // Browser-hosted AI-IDE cannot open a native folder picker for a
               // server path. The machine picker already browses the embedded
               // local host first, without changing this menu's shape.
               if (isTauri()) onOpenFolder();

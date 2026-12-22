@@ -148,7 +148,7 @@ function localCommand(command: string, args: InvokeArgs): { handled: boolean; va
     case "reminder_open":
       return handled();
     case "mobile_status":
-      return handled({ enabled: false, listening: false, name: "AI ID", fingerprint: null, addresses: [], devices: [], openRouter: false, remoteAddress: null, routerStatus: null });
+      return handled({ enabled: false, listening: false, name: "AI-IDE", fingerprint: null, addresses: [], devices: [], openRouter: false, remoteAddress: null, routerStatus: null });
     case "resource_usage":
       return handled({ cpuPercent: 0, memoryPressure: 0 });
     case "clipboard_file_paths":
@@ -252,7 +252,7 @@ function localCommand(command: string, args: InvokeArgs): { handled: boolean; va
     case "inspect_paths":
       return handled([]);
     case "write_attachment":
-      throw new Error("File attachments are uploaded directly from the browser in AI ID.");
+      throw new Error("File attachments are uploaded directly from the browser in AI-IDE.");
     case "read_file_base64":
       throw new Error("This file is on a connected machine; open it through the project files.");
     case "save_generated_image":
@@ -299,20 +299,159 @@ function localCommand(command: string, args: InvokeArgs): { handled: boolean; va
   return { handled: false };
 }
 
-async function webInvoke<T>(command: string, args?: InvokeArgs): Promise<T> {
-  const response = await fetch("/web/invoke", {
+type WebInvokeResult<T> = { result?: T; error?: string };
+type PendingWebInvoke = {
+  command: string;
+  args: InvokeArgs;
+  resolve: (value: unknown) => void;
+  reject: (error: Error) => void;
+};
+
+const pendingWebInvokes: PendingWebInvoke[] = [];
+let webInvokeFlushQueued = false;
+
+const BATCHABLE_COMMANDS = new Set([
+  "remote_machines",
+  "file_icons",
+  "list_dir",
+  "list_project_files",
+  "read_text_file",
+  "read_binary_file",
+  "read_file_preview",
+  "stat_files",
+  "git_diff_index",
+  "git_diff_files",
+  "git_diff_stats",
+  "git_file_diff",
+  "git_locate_files",
+  "git_head_message",
+  "git_pr_status",
+  "git_history",
+  "git_commit_files",
+  "git_commit_file_diff",
+  "git_staged_context",
+  "git_range_context",
+  "git_branches",
+  "git_worktrees",
+  "search_project",
+  "git_github_status",
+  "git_github_repo",
+  "git_github_repositories",
+  "git_github_work_items",
+  "git_github_work_item",
+  "git_github_work_item_details",
+  "git_github_work_item_thread",
+  "git_github_pr_diff",
+  "git_github_pr_checks",
+  "git_github_check_details",
+]);
+
+const BATCHABLE_REMOTE_METHODS = new Set([
+  "environment.describe",
+  "projects.list",
+  "projects.browse",
+  "sessions.list",
+  "sessions.sync",
+  "sessions.get",
+  "models.list",
+  "git.branches",
+  "git.worktrees",
+]);
+
+function batchableWebCommand(command: string, args: InvokeArgs): boolean {
+  if (command.startsWith("harness_resolve_")) return true;
+  if (BATCHABLE_COMMANDS.has(command)) return true;
+  if (command !== "remote_request") return false;
+  return BATCHABLE_REMOTE_METHODS.has(String(args.method ?? ""));
+}
+
+async function postWebInvoke<T>(
+  path: string,
+  body: unknown,
+): Promise<WebInvokeResult<T>> {
+  const response = await fetch(path, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "X-AI-ID-Request": "1",
     },
-    body: JSON.stringify({ command, args: args ?? {} }),
+    body: JSON.stringify(body),
   });
-  const value = await response.json().catch(() => ({})) as { result?: T; error?: string };
+  const value = (await response.json().catch(() => ({}))) as WebInvokeResult<T>;
   if (!response.ok || value.error) {
-    throw new Error(value.error ?? `AI ID server returned HTTP ${response.status}`);
+    throw new Error(value.error ?? `AI-IDE server returned HTTP ${response.status}`);
   }
-  return value.result as T;
+  return value;
+}
+
+async function flushWebInvokes(): Promise<void> {
+  webInvokeFlushQueued = false;
+  const batch = pendingWebInvokes.splice(0);
+  if (!batch.length) return;
+  if (batch.length === 1) {
+    const item = batch[0];
+    try {
+      const value = await postWebInvoke("/web/invoke", {
+        command: item.command,
+        args: item.args,
+      });
+      item.resolve(value.result);
+    } catch (error) {
+      item.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+    return;
+  }
+  try {
+    const value = await postWebInvoke<WebInvokeResult<unknown>[]>(
+      "/web/invoke-batch",
+      {
+        requests: batch.map((item) => ({
+          command: item.command,
+          args: item.args,
+        })),
+      },
+    );
+    const results = value.result;
+    if (!Array.isArray(results) || results.length !== batch.length)
+      throw new Error("AI-IDE server returned an invalid command batch");
+    batch.forEach((item, index) => {
+      const result = results[index];
+      if (result?.error) item.reject(new Error(result.error));
+      else item.resolve(result?.result);
+    });
+  } catch (error) {
+    const failure = error instanceof Error ? error : new Error(String(error));
+    for (const item of batch) item.reject(failure);
+  }
+}
+
+async function webInvoke<T>(command: string, args?: InvokeArgs): Promise<T> {
+  // Simultaneous boot/panel reads otherwise pay one loopback/network round trip
+  // each and quickly hit the browser's HTTP/1.1 connection limit. Large file
+  // payloads keep the legacy singleton path so a batch cannot exceed the
+  // server's body limit sooner than an individual write would.
+  if (
+    !batchableWebCommand(command, args ?? {}) ||
+    JSON.stringify(args ?? {}).length > 256 * 1024
+  ) {
+    const value = await postWebInvoke<T>("/web/invoke", {
+      command,
+      args: args ?? {},
+    });
+    return value.result as T;
+  }
+  return new Promise<T>((resolve, reject) => {
+    pendingWebInvokes.push({
+      command,
+      args: args ?? {},
+      resolve: resolve as (value: unknown) => void,
+      reject,
+    });
+    if (!webInvokeFlushQueued) {
+      webInvokeFlushQueued = true;
+      queueMicrotask(() => void flushWebInvokes());
+    }
+  });
 }
 
 export async function invoke<T>(

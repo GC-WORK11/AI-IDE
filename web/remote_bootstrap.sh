@@ -11,7 +11,7 @@ HOST_PORT=${MONOCODE_HOST_PORT:-3774}
 PREVIOUS_RUNTIME=""
 [ -f "$BASE/runtime-path" ] && PREVIOUS_RUNTIME=$(cat "$BASE/runtime-path" 2>/dev/null || true)
 
-case "$(uname -s)" in Darwin) OS=darwin ;; Linux) OS=linux ;; *) echo 'MonoCode Host supports Linux and macOS.' >&2; exit 1 ;; esac
+case "$(uname -s)" in Darwin) OS=darwin ;; Linux) OS=linux ;; *) echo 'AI-IDE Host supports Linux and macOS.' >&2; exit 1 ;; esac
 case "$(uname -m)" in arm64|aarch64) ARCH=arm64 ;; x86_64|amd64) ARCH=x64 ;; *) echo 'Unsupported host architecture.' >&2; exit 1 ;; esac
 FILE="monocode-host-$OS-$ARCH.tar.gz"
 EXPECTED=""
@@ -62,11 +62,11 @@ if [ ! -x "$ENTRY" ] || [ "$FORCE_UPGRADE" = 1 ]; then
     return 1
   }
   if ! download "$RELEASE/$FILE" "$TMP/$FILE"; then
-    echo "The MonoCode Host package for version $VERSION is unavailable. Install a MonoCode release that includes host packages." >&2; exit 1
+    echo "The AI-IDE Host package for version $VERSION is unavailable. Install a AI-IDE release that includes host packages." >&2; exit 1
   fi
   if [ -z "$EXPECTED" ]; then
     if ! download "$RELEASE/$FILE.sha256" "$TMP/checksum"; then
-      echo "The MonoCode Host package checksum for version $VERSION is unavailable." >&2; exit 1
+      echo "The AI-IDE Host package checksum for version $VERSION is unavailable." >&2; exit 1
     fi
     EXPECTED=$(awk 'NR == 1 {print $1}' "$TMP/checksum")
   fi
@@ -79,11 +79,11 @@ if [ ! -x "$ENTRY" ] || [ "$FORCE_UPGRADE" = 1 ]; then
   else
     echo 'Install shasum or sha256sum on this host and reconnect.' >&2; exit 1
   fi
-  [ "$EXPECTED" = "$ACTUAL" ] || { echo 'MonoCode Host package checksum mismatch.' >&2; exit 1; }
+  [ "$EXPECTED" = "$ACTUAL" ] || { echo 'AI-IDE Host package checksum mismatch.' >&2; exit 1; }
   mkdir "$TMP/unpacked"
   tar -xzf "$TMP/$FILE" -C "$TMP/unpacked"
   printf '%s' "$EXPECTED" > "$TMP/unpacked/.aiid-sha256"
-  [ "$("$TMP/unpacked/monocode-host" --version)" = "$VERSION" ] || { echo 'MonoCode Host version mismatch.' >&2; exit 1; }
+  [ "$("$TMP/unpacked/monocode-host" --version)" = "$VERSION" ] || { echo 'AI-IDE Host version mismatch.' >&2; exit 1; }
   DEST="$BASE/runtime/$VERSION-$OS-$ARCH-$(basename "$TMP")"
   # Concurrent installations never replace a directory used by a running host.
   mv "$TMP/unpacked" "$DEST"
@@ -115,11 +115,23 @@ if [ "$EXISTED" = 1 ] && [ "$FORCE_UPGRADE" = 1 ]; then
 fi
 if ! "$ENTRY" service install --port "$HOST_PORT" >/dev/null; then
   rollback_upgrade
-  echo 'MonoCode Host service setup failed.' >&2
+  echo 'AI-IDE Host service setup failed.' >&2
   exit 1
 fi
 if ! "$ENTRY" connection-info; then
   rollback_upgrade
-  echo 'MonoCode Host did not report a connection; restored the previous runtime when available.' >&2
+  echo 'AI-IDE Host did not report a connection; restored the previous runtime when available.' >&2
   exit 1
 fi
+
+# Successful upgrades prune superseded runtime directories and interrupted
+# installs, while retaining the immediately previous runtime for rollback.
+CURRENT_RUNTIME=""
+[ -f "$BASE/runtime-path" ] && CURRENT_RUNTIME=$(cat "$BASE/runtime-path" 2>/dev/null || true)
+for dir in "$BASE"/runtime/* "$BASE"/runtime/.install.*; do
+  [ -d "$dir" ] || continue
+  case "$dir" in
+    "$CURRENT_RUNTIME"|"$PREVIOUS_RUNTIME") ;;
+    *) rm -rf -- "$dir" ;;
+  esac
+done

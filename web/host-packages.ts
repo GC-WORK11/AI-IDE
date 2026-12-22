@@ -39,7 +39,7 @@ export class HostPackages {
 
   checksum(target: string): string {
     const artifact = this.manifest.artifacts[target];
-    if (!artifact) throw new Error(`No AI ID host package exists for ${target}`);
+    if (!artifact) throw new Error(`No AI-IDE host package exists for ${target}`);
     return artifact.sha256;
   }
 

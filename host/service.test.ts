@@ -189,7 +189,7 @@ it("unregisters only this user's Windows task", async () => {
     platform: "win32",
     powershell: async (script) => scripts.push(script),
   });
-  expect(scripts[0]).toContain('"MonoCode Host-$sid"');
+  expect(scripts[0]).toContain('"AI-IDE Host-$sid"');
   expect(scripts[0]).toContain("Unregister-ScheduledTask");
   expect(scripts[0]).not.toMatch(/Remove-Item|\.monocode-host/);
 });

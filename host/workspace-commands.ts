@@ -353,6 +353,13 @@ export class WorkspaceCommands {
     const clean = resolve(input);
     if (clean.split(/[\\/]/).some((part) => part.toLowerCase() === ".git"))
       throw new Error("Path is outside the workspace");
+    if (!allowRoot) {
+      const actual = await realpath(clean).catch(() => clean);
+      for (const root of await this.allowedRoots()) {
+        if (clean === resolve(root) || actual === resolve(root))
+          throw new Error("Path is outside the workspace");
+      }
+    }
     const parent = await this.locate(dirname(clean));
     const rel = join(parent.relative, basename(clean));
     const path = workspacePath(parent.root, rel, allowRoot);

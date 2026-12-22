@@ -550,8 +550,6 @@ export async function githubPrDiff(
   numberValue: unknown,
   fullContext: unknown,
 ) {
-  if (fullContext === true)
-    throw new Error("Full-context pull request diffs are not available in AI ID yet.");
   const repo = githubRepo(repoValue);
   const number = positiveNumber(numberValue);
   const meta = JSON.parse(await gh(cwd, [
@@ -561,22 +559,61 @@ export async function githubPrDiff(
     "--repo",
     repo,
     "--json",
-    "files,additions,deletions",
+    "files,additions,deletions,baseRefName,baseRefOid,headRefOid",
   ])) as {
     files?: { path?: string; additions?: number; deletions?: number }[];
     additions?: number;
     deletions?: number;
+    baseRefName?: string;
+    baseRefOid?: string;
+    headRefOid?: string;
   };
   let patch = "";
   let truncated = false;
-  try {
-    patch = await gh(cwd, ["pr", "diff", String(number), "--repo", repo], true);
+  if (fullContext === true) {
+    if (!/^[0-9a-f]{40}$/i.test(meta.baseRefOid ?? ""))
+      throw new Error("GitHub did not return this pull request's base revision");
+    const baseRef = /^[\w./-]+$/.test(meta.baseRefName ?? "")
+      ? `refs/heads/${meta.baseRefName}`
+      : String(meta.baseRefOid);
+    await git(cwd, [
+      "fetch",
+      "--no-tags",
+      `https://github.com/${repo}.git`,
+      `refs/pull/${number}/head:refs/ai-id/pr/${number}`,
+      baseRef,
+    ], true);
+    try {
+      const mergeBase = (await git(cwd, [
+        "merge-base",
+        String(meta.baseRefOid),
+        `refs/ai-id/pr/${number}`,
+      ], true)).trim();
+      patch = await git(cwd, [
+        "diff",
+        "--no-ext-diff",
+        "--no-color",
+        "--unified=1000000",
+        mergeBase,
+        `refs/ai-id/pr/${number}`,
+      ], true);
+    } catch {
+      truncated = true;
+    }
     if (patch.length > 4 * 1024 * 1024) {
       patch = "";
       truncated = true;
     }
-  } catch {
-    truncated = true;
+  } else {
+    try {
+      patch = await gh(cwd, ["pr", "diff", String(number), "--repo", repo], true);
+      if (patch.length > 4 * 1024 * 1024) {
+        patch = "";
+        truncated = true;
+      }
+    } catch {
+      truncated = true;
+    }
   }
   const files = (meta.files ?? []).map((file) => ({
     path: file.path ?? "",

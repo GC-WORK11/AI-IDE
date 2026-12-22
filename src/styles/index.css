@@ -4360,7 +4360,7 @@ html.layout-inset.theme-light .dialog-scrim {
 }
 
 
-/* Browser-hosted AI ID uses the browser's own window controls. */
+/* Browser-hosted AI-IDE uses the browser's own window controls. */
 html.ai-id-web .window-controls {
   display: none;
 }

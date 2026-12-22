@@ -36,7 +36,7 @@ beforeAll(async () => {
   const dist = join(root, "dist");
   const data = join(root, "data");
   await mkdir(join(dist, "assets"), { recursive: true });
-  await writeFile(join(dist, "index.html"), "<html>AI ID</html>");
+  await writeFile(join(dist, "index.html"), "<html>AI-IDE</html>");
   await writeFile(join(dist, "assets", "app-abcdef12.js"), "console.log('ai-id')");
   await writeFile(join(dist, "assets", "app-abcdef12.js.br"), brotliCompressSync("brotli-test"));
   await writeFile(join(root, "outside.txt"), "outside");
@@ -56,6 +56,10 @@ test("gates the app behind the access key and creates an HttpOnly session", asyn
   const anonymous = await request("/");
   expect(anonymous.status).toBe(302);
   expect(anonymous.headers.get("location")).toBe("/login?next=%2F");
+
+  const local = await request("/web/login-local", { method: "POST" });
+  expect(local.status).toBe(204);
+  expect(local.headers.get("set-cookie")).toContain("HttpOnly");
 
   const bad = await request("/web/login", {
     method: "POST",
@@ -78,7 +82,7 @@ test("gates the app behind the access key and creates an HttpOnly session", asyn
   const index = await request("/");
   expect(index.status).toBe(200);
   expect(index.headers.get("cache-control")).toBe("no-cache");
-  expect(await index.text()).toContain("AI ID");
+  expect(await index.text()).toContain("AI-IDE");
 });
 
 test("serves immutable compressed assets and rejects symlink escapes", async () => {
@@ -92,6 +96,26 @@ test("serves immutable compressed assets and rejects symlink escapes", async () 
 
   const escape = await request("/escape.txt");
   expect(escape.status).toBe(403);
+});
+
+test("batches simultaneous web commands with per-command results", async () => {
+  const response = await request("/web/invoke-batch", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-ai-id-request": "1" },
+    body: JSON.stringify({
+      requests: [
+        { command: "remote_machines", args: {} },
+        { command: "home_dir", args: {} },
+        { command: "definitely_not_a_command", args: {} },
+      ],
+    }),
+  });
+  expect(response.status).toBe(200);
+  const body = await response.json();
+  expect(body.result).toHaveLength(3);
+  expect(body.result[0].result.some((machine: { id?: string }) => machine.id === "local")).toBe(true);
+  expect(typeof body.result[1].result).toBe("string");
+  expect(body.result[2].error).toContain("Unsupported web command");
 });
 
 test("registers the embedded local machine without exposing its token", async () => {

@@ -174,17 +174,43 @@ export function remoteRequest<T>(
   return invoke<T>("remote_request", { machineId, method, params });
 }
 
+const sessionWaitUnsupported = new Set<string>();
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 /** Reads one sync, assembling it from bounded pieces when the host chunks it. */
 async function syncRemoteSession(
   machineId: string,
   sessionId: string,
   revision?: number,
+  waitForChange = false,
 ): Promise<SessionSync> {
-  const response = await remoteRequest<SessionSyncResponse>(
-    machineId,
-    "sessions.sync",
-    { sessionId, revision },
-  );
+  const useWait =
+    waitForChange && revision !== undefined && !sessionWaitUnsupported.has(machineId);
+  if (waitForChange && revision !== undefined && !useWait) await pause(750);
+  let response: SessionSyncResponse;
+  try {
+    response = await remoteRequest<SessionSyncResponse>(
+      machineId,
+      useWait ? "sessions.wait" : "sessions.sync",
+      useWait
+        ? { sessionId, revision, timeoutMs: 10_000 }
+        : { sessionId, revision },
+    );
+  } catch (error) {
+    if (
+      !useWait ||
+      !(error instanceof Error) ||
+      !error.message.includes("Unsupported host method")
+    )
+      throw error;
+    sessionWaitUnsupported.add(machineId);
+    await pause(750);
+    response = await remoteRequest<SessionSyncResponse>(
+      machineId,
+      "sessions.sync",
+      { sessionId, revision },
+    );
+  }
   if (response.kind !== "chunked") return response;
   const pieces: string[] = [];
   let offset = 0;
@@ -208,9 +234,10 @@ export async function loadRemoteSession(
   machineId: string,
   sessionId: string,
   known?: HostSession,
+  waitForChange = false,
 ): Promise<HostSession> {
   const sync = (revision?: number) =>
-    syncRemoteSession(machineId, sessionId, revision);
+    syncRemoteSession(machineId, sessionId, revision, waitForChange);
   const update = await sync(known?.revision);
   let snapshot: HostSession;
   try {

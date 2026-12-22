@@ -493,7 +493,12 @@ function ConnectedRemoteSession({
             ? snapshotRef.current
             : undefined;
         const next = sessionId
-          ? await loadRemoteSession(machine.id, sessionId, known)
+          ? await loadRemoteSession(
+              machine.id,
+              sessionId,
+              known,
+              visibleRef.current,
+            )
           : undefined;
         if (stale()) return;
         if (next && next.projectId !== project.projectId)
@@ -520,10 +525,10 @@ function ConnectedRemoteSession({
           () => void poll(),
           failed
             ? Math.min(10_000, 750 * 2 ** Math.min(failed, 4))
-            : active
-              ? 750
-              : visibleRef.current
-                ? 3_000
+            : visibleRef.current
+              ? 0
+              : active
+                ? 750
                 : 10_000,
         );
     };

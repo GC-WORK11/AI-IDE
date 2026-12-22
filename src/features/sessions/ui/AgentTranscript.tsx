@@ -4632,7 +4632,7 @@ function MonoCodeMark({ className = "size-4" }: { className?: string }) {
   return <img src="/monocode.png" alt="" className={`shrink-0 ${className}`} />;
 }
 
-/** MonoCode commands read like the other activity rows; failures expose their output. */
+/** AI-IDE commands read like the other activity rows; failures expose their output. */
 function MonoCodeCallRow({
   block,
   call,
@@ -4686,7 +4686,7 @@ function MonoCodeCallRow({
         <button
           type="button"
           aria-expanded={errorOpen}
-          aria-label={`${errorOpen ? "Hide" : "Show"} error details for MonoCode: ${call.label}`}
+          aria-label={`${errorOpen ? "Hide" : "Show"} error details for AI-IDE: ${call.label}`}
           onClick={() => setErrorOpen((value) => !value)}
           className="flex w-full min-w-0 items-center gap-1.5 py-1 text-left"
         >

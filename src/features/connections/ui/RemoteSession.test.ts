@@ -235,7 +235,7 @@ beforeEach(() => {
         branches: ["main", "dev", ...(createdBranch ? [createdBranch] : [])],
       };
     }
-    if (method === "sessions.sync") {
+    if (method === "sessions.sync" || method === "sessions.wait") {
       if (syncDelay) await syncDelay;
       return { kind: "snapshot", value: host };
     }
@@ -1112,6 +1112,6 @@ it("does not poll sync, models, or branches for a hidden restored remote tab", a
     .mock.calls.filter(([command]) => command === "remote_request")
     .map(([, input]) => (input as { method: string }).method);
   expect(methods).toContain("environment.describe");
-  expect(methods).toContain("sessions.sync");
+  expect(methods).toContain("sessions.wait");
   expect(methods).toContain("models.list");
 });

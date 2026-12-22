@@ -908,7 +908,7 @@ function TitleBarComponent({
             : activeTab.project
       : "";
     const project = cwd ? basename(cwd) : "";
-    const appName = import.meta.env.MODE === "web" ? "AI ID" : "MonoCode";
+    const appName = import.meta.env.MODE === "web" ? "AI-IDE" : "AI-IDE";
     if (activeName && project && activeName !== project) {
       return `${activeName} — ${project} — ${appName}`;
     }

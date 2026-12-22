@@ -4,6 +4,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import { hostname, homedir } from "node:os";
+import { isAbsolute } from "node:path";
 import { execFile } from "node:child_process";
 import { realpath, stat } from "node:fs/promises";
 import { promisify } from "node:util";
@@ -51,6 +52,11 @@ import { discoverFxModels } from "../src/integrations/harness/providers/fx/fxCat
 import { discoverHermesModels } from "../src/integrations/harness/providers/hermes/hermesCatalog";
 import { discoverAntigravityModels } from "../src/integrations/harness/providers/antigravity/antigravityCatalog";
 import { discoverDevinModels } from "../src/integrations/harness/providers/devin/devinCatalog";
+import { runClaudeTextPrompt } from "../src/integrations/harness/providers/claude/claudeText";
+import { runCodexTextPrompt } from "../src/integrations/harness/providers/codex/codexText";
+import { runCursorTextPrompt } from "../src/integrations/harness/providers/cursor/cursorText";
+import { runGrokTextPrompt } from "../src/integrations/harness/providers/grok/grokText";
+import { runOpenCodeTextPrompt } from "../src/integrations/harness/providers/opencode/opencodeText";
 import { setHarnessModels, type AgentModel } from "../src/features/sessions/model/models";
 import {
   resolveAntigravityBinary,
@@ -67,6 +73,23 @@ import {
 } from "../src/integrations/harness/core/child";
 
 const exec = promisify(execFile);
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+type TextPromptRunner = (input: {
+  cwd: string;
+  prompt: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}) => Promise<string>;
+
+const TEXT_PROMPT_RUNNERS: Partial<Record<RemoteProvider, TextPromptRunner>> = {
+  claude: runClaudeTextPrompt,
+  codex: runCodexTextPrompt,
+  cursor: runCursorTextPrompt,
+  grok: runGrokTextPrompt,
+  opencode: runOpenCodeTextPrompt,
+};
+
 // Providers also add models server-side, without a CLI update.
 const CATALOG_MAX_AGE_MS = 5 * 60_000;
 const resolveBinary: Record<RemoteProvider, () => Promise<{ path: string }>> = {
@@ -376,6 +399,29 @@ export function createHostServer(
             result = { deleted: true };
             break;
           }
+          case "text.prompt": {
+            const provider = String(params.provider ?? "") as RemoteProvider;
+            const runner = TEXT_PROMPT_RUNNERS[provider];
+            const cwd = String(params.cwd ?? "");
+            const prompt = String(params.prompt ?? "");
+            if (!runner) throw new Error("This provider does not support isolated text prompts");
+            if (!isAbsolute(cwd) || cwd.includes("\0") || !prompt || prompt.length > 256 * 1024)
+              throw new Error("Invalid text prompt");
+            const controller = new AbortController();
+            const abort = () => controller.abort();
+            request.on("close", abort);
+            try {
+              result = await runner({
+                cwd,
+                prompt,
+                timeoutMs: Math.max(1_000, Math.min(120_000, Number(params.timeoutMs ?? 45_000))),
+                signal: controller.signal,
+              });
+            } finally {
+              request.off("close", abort);
+            }
+            break;
+          }
           case "sessions.sync": {
             const sessionId = String(params.sessionId ?? "");
             result = transfers.respond(
@@ -387,6 +433,24 @@ export function createHostServer(
                   : undefined,
               ),
             );
+            break;
+          }
+          case "sessions.wait": {
+            const sessionId = String(params.sessionId ?? "");
+            if (!Number.isSafeInteger(params.revision))
+              throw new Error("Invalid session revision");
+            const revision = Number(params.revision);
+            const timeout = Math.max(
+              0,
+              Math.min(15_000, Number(params.timeoutMs ?? 10_000)),
+            );
+            const deadline = Date.now() + timeout;
+            let sync = engine.store.sync(sessionId, revision);
+            while (sync.kind === "unchanged" && Date.now() < deadline) {
+              await sleep(25);
+              sync = engine.store.sync(sessionId, revision);
+            }
+            result = transfers.respond(sessionId, sync);
             break;
           }
           case "sessions.syncChunk":

@@ -1,6 +1,6 @@
-# Monocode Native preview
+# AI-IDE Native preview
 
-Monocode Native is the experimental Rust + GPUI app. The production app still
+AI-IDE Native is the experimental Rust + GPUI app. The production app still
 uses React/Tauri. Native builds have their own Cargo workspace and lockfile.
 
 ## Requirements
@@ -71,7 +71,7 @@ Type `r` then Enter in the terminal to rebuild and restart. The current app stay
 open until the new build succeeds. Ctrl+C stops the app and runner. There is no
 hot reload or automatic rebuild on save.
 
-On macOS, the command packages and launches `Monocode Native.app`. Other
+On macOS, the command packages and launches `AI-IDE Native.app`. Other
 platforms launch the executable directly.
 
 ## Build
@@ -81,22 +81,22 @@ npm run native:build
 ```
 
 This creates an optimized build without launching it. **The release app uses the
-installed MonoCode database, and changes save there.** No extra flags are needed.
+installed AI-IDE database, and changes save there.** No extra flags are needed.
 
 On macOS, open:
 
 ```sh
-open "crates/monocode-gpui/target/release/Monocode Native.app"
+open "crates/monocode-gpui/target/release/AI-IDE Native.app"
 ```
 
 The app has a separate name and application ID (`dev.usemono.gpui`) so it can be
-installed alongside MonoCode. Local source builds are signed locally, without
+installed alongside AI-IDE. Local source builds are signed locally, without
 Apple notarization or configured automatic updates. Linux and Windows builds
 produce a standalone executable
 under `crates/monocode-gpui/target/release/`. `CARGO_TARGET_DIR` and
 `CARGO_BUILD_TARGET` can change these output paths.
 
-The **Monocode Native Preview** GitHub Actions workflow runs checks and build
+The **AI-IDE Native Preview** GitHub Actions workflow runs checks and build
 verification.
 
 ## Data and configuration
@@ -105,9 +105,9 @@ Development stores `monocode.db` under:
 
 | Platform | Development directory |
 | --- | --- |
-| macOS | `~/Library/Application Support/Monocode Development/` |
-| Linux | `$XDG_DATA_HOME/Monocode Development/`, or `~/.local/share/Monocode Development/` |
-| Windows | `%LOCALAPPDATA%\Monocode Development\` |
+| macOS | `~/Library/Application Support/AI-IDE Development/` |
+| Linux | `$XDG_DATA_HOME/AI-IDE Development/`, or `~/.local/share/AI-IDE Development/` |
+| Windows | `%LOCALAPPDATA%\AI-IDE Development\` |
 
 `MONOCODE_NATIVE_DATA_DIR` overrides this development directory.
 
