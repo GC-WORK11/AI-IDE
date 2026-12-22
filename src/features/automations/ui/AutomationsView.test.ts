@@ -133,3 +133,40 @@ it("lists only automations for the scoped project, plus project-less ones", asyn
   expect(shown("Home review")).toBe(true);
   expect(shown("There review")).toBe(false);
 });
+
+it("does not reuse an in-flight automation list invalidated before it finishes", async () => {
+  const firstAutomation: Automation = {
+    ...newAutomationDraft("/work/project", "codex", "model"),
+    id: "stale",
+    name: "Stale",
+    nextRunAt: 0,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const secondAutomation = { ...firstAutomation, id: "fresh", name: "Fresh" };
+  let finishFirst!: (rows: Automation[]) => void;
+  let finishSecond!: (rows: Automation[]) => void;
+  invoke
+    .mockImplementationOnce(
+      () =>
+        new Promise<Automation[]>((resolve) => {
+          finishFirst = resolve;
+        }),
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise<Automation[]>((resolve) => {
+          finishSecond = resolve;
+        }),
+    );
+  const first = listAutomations();
+  notifyAutomationsChanged();
+  const second = listAutomations();
+  expect(invoke).toHaveBeenCalledTimes(2);
+  finishFirst([firstAutomation]);
+  await first;
+  expect(peekAutomations()).toBeNull();
+  finishSecond([secondAutomation]);
+  await expect(second).resolves.toEqual([secondAutomation]);
+  expect(peekAutomations()).toEqual([secondAutomation]);
+});

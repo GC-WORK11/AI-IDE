@@ -11,7 +11,7 @@ import type { Block, Session } from "../../sessions/model/session";
 import type { AgentModel } from "../../sessions/model/models";
 import { rememberRemoteProject } from "../model/remoteProjects";
 import { preloadRemoteSession } from "./RemoteSession";
-import { rememberRemoteSession, remoteSessionFor } from "../model/connections";
+import { rememberRemoteSession, remoteSessionFor, resetRemoteSessionWaitStateForTests } from "../model/connections";
 import "../model/remoteCommands";
 import type {
   HostCommand,
@@ -124,6 +124,7 @@ let createdWorktree: string | undefined;
 let deletedSessions: string[];
 
 beforeEach(() => {
+  resetRemoteSessionWaitStateForTests();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   localStorage.clear();
   localStorage.setItem("monocode.modelControls", "beside");
@@ -1112,6 +1113,7 @@ it("does not poll sync, models, or branches for a hidden restored remote tab", a
     .mock.calls.filter(([command]) => command === "remote_request")
     .map(([, input]) => (input as { method: string }).method);
   expect(methods).toContain("environment.describe");
+  expect(methods.find((method) => method.startsWith("sessions."))).toBe("sessions.sync");
   expect(methods).toContain("sessions.wait");
   expect(methods).toContain("models.list");
 });

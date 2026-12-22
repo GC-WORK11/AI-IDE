@@ -175,7 +175,13 @@ export function remoteRequest<T>(
 }
 
 const sessionWaitUnsupported = new Set<string>();
+const sessionWaitReady = new Set<string>();
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+export function resetRemoteSessionWaitStateForTests(): void {
+  sessionWaitUnsupported.clear();
+  sessionWaitReady.clear();
+}
 
 /** Reads one sync, assembling it from bounded pieces when the host chunks it. */
 async function syncRemoteSession(
@@ -184,9 +190,14 @@ async function syncRemoteSession(
   revision?: number,
   waitForChange = false,
 ): Promise<SessionSync> {
+  const waitKey = `${machineId}:${sessionId}`;
   const useWait =
-    waitForChange && revision !== undefined && !sessionWaitUnsupported.has(machineId);
-  if (waitForChange && revision !== undefined && !useWait) await pause(750);
+    waitForChange &&
+    revision !== undefined &&
+    sessionWaitReady.has(waitKey) &&
+    !sessionWaitUnsupported.has(machineId);
+  if (waitForChange && revision !== undefined && !useWait && sessionWaitReady.has(waitKey))
+    await pause(750);
   let response: SessionSyncResponse;
   try {
     response = await remoteRequest<SessionSyncResponse>(
@@ -211,7 +222,10 @@ async function syncRemoteSession(
       { sessionId, revision },
     );
   }
-  if (response.kind !== "chunked") return response;
+  if (response.kind !== "chunked") {
+    sessionWaitReady.add(waitKey);
+    return response;
+  }
   const pieces: string[] = [];
   let offset = 0;
   while (offset < response.length) {
@@ -226,6 +240,7 @@ async function syncRemoteSession(
   }
   if (offset !== response.length)
     throw new Error("Session transfer has an unexpected length");
+  sessionWaitReady.add(waitKey);
   return JSON.parse(pieces.join("")) as SessionSync;
 }
 

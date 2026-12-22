@@ -442,7 +442,7 @@ export function draftFromAutomation(automation: Automation): AutomationDraft {
 
 let cachedAutomations: Automation[] | null = null;
 let automationsCacheEpoch = 0;
-let automationsRequest: Promise<Automation[]> | null = null;
+let automationsRequest: { epoch: number; promise: Promise<Automation[]> } | null = null;
 /** Last successful list, for an immediate first render while refreshing. */
 export function peekAutomations(): Automation[] | null {
   return cachedAutomations;
@@ -450,7 +450,9 @@ export function peekAutomations(): Automation[] | null {
 
 export function listAutomations(): Promise<Automation[]> {
   const epoch = automationsCacheEpoch;
-  automationsRequest ??= invoke<Automation[]>("automations_list")
+  if (automationsRequest?.epoch === epoch) return automationsRequest.promise;
+  const request = { epoch, promise: null as unknown as Promise<Automation[]> };
+  request.promise = invoke<Automation[]>("automations_list")
     .then((next) => {
       if (epoch === automationsCacheEpoch) {
         cachedAutomations = next;
@@ -458,9 +460,10 @@ export function listAutomations(): Promise<Automation[]> {
       return next;
     })
     .finally(() => {
-      automationsRequest = null;
+      if (automationsRequest === request) automationsRequest = null;
     });
-  return automationsRequest;
+  automationsRequest = request;
+  return request.promise;
 }
 
 export async function saveAutomation(
