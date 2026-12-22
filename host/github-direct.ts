@@ -26,7 +26,6 @@ async function api(
     body?: unknown;
     accept?: string;
     maxBytes?: number;
-    truncate?: boolean;
   } = {},
 ): Promise<string> {
   const normalized = path.replace(/^https:\/\/api\.github\.com\/?/, "").replace(/^\/+/, "");
@@ -47,21 +46,17 @@ async function api(
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];
     let size = 0;
-    let exceeded = false;
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      chunks.push(value);
       if (size > maxBytes) {
-        exceeded = true;
         await reader.cancel().catch(() => undefined);
-        if (!options.truncate) throw new Error(`GitHub response exceeded ${maxBytes} bytes`);
-        break;
+        throw new Error(`GitHub response exceeded ${maxBytes} bytes`);
       }
+      chunks.push(value);
     }
-    const bytes = Buffer.concat(chunks);
-    text = bytes.subarray(0, exceeded ? maxBytes : bytes.length).toString("utf8");
+    text = Buffer.concat(chunks).toString("utf8");
   } else {
     text = await response.text();
     if (Buffer.byteLength(text) > maxBytes) throw new Error(`GitHub response exceeded ${maxBytes} bytes`);
@@ -520,7 +515,6 @@ async function directPrDiff(token: string, args: string[]): Promise<string | und
   return api(token, `${repoPath(repo)}/pulls/${number}`, {
     accept: "application/vnd.github.v3.diff",
     maxBytes: 4 * 1024 * 1024 + 1,
-    truncate: true,
   });
 }
 

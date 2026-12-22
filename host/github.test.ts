@@ -338,7 +338,7 @@ it("reports scoped browser auth as authenticated when gh is absent", async () =>
 });
 
 it("bounds oversized direct pull-request diff downloads", async () => {
-  const large = `diff --git a/a b/a\n${"x".repeat(4 * 1024 * 1024)}`;
+  const large = `diff --git a/a b/a\n${"é".repeat(3 * 1024 * 1024)}`;
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const accept = new Headers(init?.headers).get("accept") ?? "";
