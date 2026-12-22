@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { brotliCompressSync } from "node:zlib";
 import { connect } from "node:net";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
-import { startWebServer } from "./server";
+import { githubCredentialTransportAllowed, startWebServer } from "./server";
 
 const TOKEN = "web-server-test-access-key";
 let server: Awaited<ReturnType<typeof startWebServer>>;
@@ -127,7 +127,7 @@ test("rejects local one-click sign-in from a rebound host name", async () => {
     const socket = connect(server.port, "127.0.0.1");
     let response = "";
     socket.on("connect", () => {
-      socket.end(`POST /web/login-local HTTP/1.1\r\nHost: evil.example:${server.port}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+      socket.end(`POST /web/login-local HTTP/1.1\r\nHost: 127.evil.example:${server.port}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
     });
     socket.on("data", (chunk) => {
       response += chunk.toString("utf8");
@@ -277,4 +277,11 @@ test("expired browser GitHub device sign-in cannot be polled", async () => {
     if (previousClient === undefined) delete process.env.AI_ID_GITHUB_CLIENT_ID;
     else process.env.AI_ID_GITHUB_CLIENT_ID = previousClient;
   }
+});
+
+test("rejects deceptive numeric hostnames for plaintext GitHub credential forwarding", () => {
+  const machine = (endpoint: string) => ({ id: "m", name: "m", endpoint, token: "t", environmentId: "e" }) as any;
+  expect(githubCredentialTransportAllowed(machine("http://127.evil.example:3000"))).toBe(false);
+  expect(githubCredentialTransportAllowed(machine("http://127.1.2.3:3000"))).toBe(true);
+  expect(githubCredentialTransportAllowed(machine("http://[::1]:3000"))).toBe(true);
 });

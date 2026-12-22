@@ -1317,7 +1317,7 @@ function InboxPage({
             GitHub
           </span>
         }
-        description="Pull requests, reviews, and issues through secure GitHub sign-in or the GitHub CLI."
+        description="Pull requests, reviews, and issues through secure GitHub sign-in or the GitHub CLI. Browser sign-in requests repository, workflow, organization-read, and refresh-token access."
       >
         <GithubSettings />
       </Group>

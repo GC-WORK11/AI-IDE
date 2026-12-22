@@ -336,3 +336,27 @@ it("reports scoped browser auth as authenticated when gh is absent", async () =>
     authenticated: true,
   });
 });
+
+it("bounds oversized direct pull-request diff downloads", async () => {
+  const large = `diff --git a/a b/a\n${"x".repeat(4 * 1024 * 1024)}`;
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const accept = new Headers(init?.headers).get("accept") ?? "";
+    if (url.endsWith("/pulls/7") && accept.includes("diff"))
+      return new Response(large, { status: 200 });
+    if (url.endsWith("/pulls/7")) {
+      return new Response(JSON.stringify({
+        number: 7,
+        title: "Pull",
+        state: "open",
+        html_url: "https://github.com/owner/repo/pull/7",
+      }), { status: 200 });
+    }
+    if (url.endsWith("/pulls/7/files?per_page=100"))
+      return new Response(JSON.stringify([]), { status: 200 });
+    return new Response("not found", { status: 404, statusText: "Not Found" });
+  }));
+  const diff = await withGithubToken(token, () => githubPrDiff(".", "owner/repo", 7, false)) as any;
+  expect(diff.truncated).toBe(true);
+  expect(diff.patch).toBe("");
+});

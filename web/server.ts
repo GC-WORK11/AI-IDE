@@ -433,7 +433,7 @@ async function accessToken(dataDir: string): Promise<{ token: string; generated:
   return { token, generated: true };
 }
 
-function githubCredentialTransportAllowed(machine: StoredMachine): boolean {
+export function githubCredentialTransportAllowed(machine: StoredMachine): boolean {
   if (machine.id === "local" || machine.ssh) return true;
   try {
     const url = new URL(machine.endpoint);
@@ -472,14 +472,63 @@ async function supportsGithubRequestAuth(
   return probe;
 }
 
+function loopbackIPv4(address: string): boolean {
+  const parts = address.split(".");
+  if (parts.length !== 4) return false;
+  const octets = parts.map((part) => /^\d{1,3}$/.test(part) && (part === "0" || !part.startsWith("0")) ? Number(part) : -1);
+  return octets[0] === 127 && octets.every((part) => part >= 0 && part <= 255);
+}
+
+function ipv6Bytes(address: string): number[] | null {
+  let value = address.trim().toLowerCase();
+  if (value.startsWith("[") && value.endsWith("]")) value = value.slice(1, -1);
+  if (!value || value.includes("%")) return null;
+  let embedded: number[] = [];
+  const last = value.split(":").at(-1) ?? "";
+  if (last.includes(".")) {
+    const octets = last.split(".").map((part) => /^\d{1,3}$/.test(part) && (part === "0" || !part.startsWith("0")) ? Number(part) : -1);
+    if (octets.length !== 4 || octets.some((part) => part < 0 || part > 255)) return null;
+    embedded = [
+      octets[0] * 256 + octets[1],
+      octets[2] * 256 + octets[3],
+    ];
+    value = value.slice(0, -last.length) + "0:0";
+  }
+  if ((value.match(/::/g) ?? []).length > 1) return null;
+  const [leftText, rightText] = value.includes("::") ? value.split("::") : [value, ""];
+  const parse = (part: string) => /^[0-9a-f]{1,4}$/.test(part) ? Number.parseInt(part, 16) : -1;
+  const left = leftText ? leftText.split(":").map(parse) : [];
+  const right = rightText ? rightText.split(":").map(parse) : [];
+  if (left.includes(-1) || right.includes(-1)) return null;
+  if (!value.includes("::") && left.length !== 8) return null;
+  const missing = 8 - left.length - right.length;
+  if (missing < 1) return null;
+  const parts = [...left, ...Array(missing).fill(0), ...right];
+  if (embedded.length) parts.splice(-2, 2, ...embedded);
+  if (parts.length !== 8) return null;
+  return parts.flatMap((part) => [part >> 8, part & 255]);
+}
+
+function loopbackIPv6(address: string): boolean {
+  const bytes = ipv6Bytes(address);
+  if (!bytes) return false;
+  if (bytes.slice(0, 15).every((part) => part === 0) && bytes[15] === 1) return true;
+  return bytes.slice(0, 10).every((part) => part === 0)
+    && bytes[10] === 255
+    && bytes[11] === 255
+    && bytes[12] === 127;
+}
+
 function loopbackSocketAddress(address: string | undefined): boolean {
-  return address === "localhost" || address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1" || (address?.startsWith("127.") ?? false);
+  if (!address) return false;
+  const host = address.trim().toLowerCase();
+  return host === "localhost" || loopbackIPv4(host) || loopbackIPv6(host);
 }
 
 function loopbackHostHeader(value: string | undefined): boolean {
   if (!value) return false;
   const host = value.trim().toLowerCase().replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
-  return host === "localhost" || host === "::1" || host.startsWith("127.");
+  return host === "localhost" || loopbackIPv4(host) || loopbackIPv6(host);
 }
 
 function cookies(request: IncomingMessage): Map<string, string> {
