@@ -490,7 +490,10 @@ export function useRemoteProjectSessions(
   project: string,
   enabled = true,
 ): RemoteProjectSessions {
-  const remote = enabled ? remoteProjectFor(project) : undefined;
+  // Machine and cached rows resolve regardless of visibility: enabled only
+  // gates polling, so rows never vanish while a panel animates closed or
+  // repaint empty on reopen.
+  const remote = remoteProjectFor(project);
   const { machines } = useRemoteMachines(!!remote);
   const machine = remote
     ? machines.find((entry) => entry.environmentId === remote.environmentId)
@@ -509,7 +512,7 @@ export function useRemoteProjectSessions(
   useEffect(() => {
     setSessions(remote ? cachedSessions(project) : []);
     setLoaded(false);
-    if (!remote || !machine) return;
+    if (!remote || !machine || !enabled) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
     let failures = 0;
@@ -544,6 +547,6 @@ export function useRemoteProjectSessions(
       disposed = true;
       clearTimeout(timer);
     };
-  }, [project, remote?.projectId, machine?.id, refresh]);
+  }, [project, remote?.projectId, machine?.id, refresh, enabled]);
   return { machine, sessions, loaded };
 }
