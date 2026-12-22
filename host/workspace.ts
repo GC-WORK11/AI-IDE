@@ -12,7 +12,7 @@ import {
   rm,
   stat,
 } from "node:fs/promises";
-import { githubGhEnv, githubGitEnv } from "./github";
+import { gh as githubGhCommand, githubGitEnv } from "./github";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { randomBytes } from "node:crypto";
 import type {
@@ -855,15 +855,8 @@ export async function hostGitAction(
     case "push":
       await git(root, ["push", "-u", "origin", "HEAD"]);
       return;
-    case "createPr": {
-      const output = await exec("gh", ["pr", "create", "--fill"], {
-        cwd: root,
-        timeout: 30_000,
-        maxBuffer: 1024 * 1024,
-        env: githubGhEnv(),
-      });
-      return output.stdout.trim();
-    }
+    case "createPr":
+      return githubGhCommand(root, ["pr", "create", "--fill"], true);
     default:
       throw new Error("Unsupported Git action");
   }

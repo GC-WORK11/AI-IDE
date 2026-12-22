@@ -395,13 +395,8 @@ it("propagates request-scoped GitHub credentials into push/pull and PR child pro
       expect(pull).toContain(`GIT_CONFIG_VALUE_0=AUTHORIZATION: bearer ${token}`);
       expect(pull).toContain("GH_TOKEN=\n");
 
-      await commands.run("git_pr_create", {
-        cwd: project.cwd,
-        title: "Title",
-        body: "Body",
-        base: "main",
-        head: "branch",
-      });
+      const { gh } = await import("./github");
+      await gh(project.cwd, ["pr", "create", "--fill"], true);
       const pr = readFileSync(log, "utf8");
       expect(pr).toContain("tool:gh");
       expect(pr).toContain(`GH_TOKEN=${token}`);

@@ -4,6 +4,7 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { directGh } from "./github-direct";
 
 const exec = promisify(execFile);
 
@@ -59,6 +60,15 @@ function errorText(error: unknown): string {
 }
 
 export async function gh(root: string, args: string[], allowEmpty = false): Promise<string> {
+  const token = githubRequestAuth.getStore()?.token;
+  if (token) {
+    const direct = await directGh(token, root, args);
+    if (direct !== undefined) {
+      const text = direct.trim();
+      if (!text && !allowEmpty) throw new Error("GitHub returned no output");
+      return text;
+    }
+  }
   try {
     const { stdout } = await exec("gh", args, {
       cwd: root,

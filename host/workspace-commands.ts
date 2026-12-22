@@ -679,13 +679,7 @@ export class WorkspaceCommands {
 
   private async ghCommand(cwd: unknown, args: string[]): Promise<string> {
     const root = await this.gitRoot(cwd);
-    return (await exec("gh", args, {
-      cwd: root,
-      timeout: 30_000,
-      maxBuffer: 1024 * 1024,
-      encoding: "utf8",
-      env: github.githubGhEnv(),
-    })).stdout.trim();
+    return github.gh(root, args, true);
   }
 
   private async gitPrStatus(cwd: unknown) {

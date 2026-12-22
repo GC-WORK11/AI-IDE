@@ -1,8 +1,9 @@
+import { execFileSync } from "node:child_process";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
-import { githubGhEnv, githubGitEnv, githubStatus, withGithubToken } from "./github";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { githubGhEnv, githubGitEnv, githubPrAction, githubPrDiff, githubStatus, githubWorkItemComment, gh as githubGh, githubWorkItemThread, githubWorkItems, withGithubToken } from "./github";
 
 const token = "gho_test_token_12345678901234567890";
 let directory: string;
@@ -26,6 +27,7 @@ if [ "$1" = "--version" ]; then echo 'gh version test'; exit 0; fi
 afterEach(async () => {
   process.env.PATH = path;
   await rm(directory, { recursive: true, force: true });
+  vi.unstubAllGlobals();
 });
 
 it("scopes an OAuth token to one GitHub child environment", async () => {
@@ -53,4 +55,212 @@ it("splits request credentials between gh and git child environments", async () 
     expect(git.GIT_CONFIG_VALUE_0).toContain(token);
   });
   expect(githubGhEnv().GH_TOKEN).toBeUndefined();
+});
+
+it("uses scoped OAuth credentials directly for GitHub inbox reads without gh", async () => {
+  const requests: Array<{ url: string; authorization: unknown; accept: unknown }> = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const headers = new Headers(init?.headers);
+    requests.push({
+      url,
+      authorization: headers.get("authorization"),
+      accept: headers.get("accept"),
+    });
+    if (url.includes("/issues?")) {
+      return new Response(JSON.stringify([
+        {
+          number: 7,
+          title: "Direct issue",
+          html_url: "https://github.com/owner/repo/issues/7",
+          state: "open",
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:01Z",
+          labels: [{ name: "bug", color: "ff0000" }],
+          assignees: [{ login: "aman", avatar_url: "https://avatar" }],
+        },
+      ]), { status: 200 });
+    }
+    if (url.endsWith("/pulls/7")) {
+      if ((headers.get("accept") ?? "").includes("diff"))
+        return new Response("diff --git a/a b/a\n", { status: 200 });
+      return new Response(JSON.stringify({
+        number: 7,
+        title: "Direct pull",
+        html_url: "https://github.com/owner/repo/pull/7",
+        state: "open",
+        user: { login: "aman", avatar_url: "https://avatar" },
+        base: { ref: "main", sha: "0123456789012345678901234567890123456789" },
+        head: { ref: "branch", sha: "1123456789012345678901234567890123456789" },
+        additions: 1,
+        deletions: 0,
+      }), { status: 200 });
+    }
+    if (url.endsWith("/pulls/7/files?per_page=100")) {
+      return new Response(JSON.stringify([{ filename: "a", additions: 1, deletions: 0 }]), { status: 200 });
+    }
+    if (url.endsWith("/graphql")) {
+      return new Response(JSON.stringify({
+        data: {
+          repository: {
+            issue: {
+              comments: {
+                totalCount: 1,
+                nodes: [{ id: "c1", author: { login: "aman" }, body: "hello", createdAt: "2026-01-01", url: "https://comment", isMinimized: false }],
+              },
+            },
+          },
+        },
+      }), { status: 200 });
+    }
+    return new Response("not found", { status: 404, statusText: "Not Found" });
+  }));
+  await withGithubToken(token, async () => {
+    const rows = await githubWorkItems(".", "owner/repo", "issue", false, "open", "", 10) as any[];
+    expect(rows[0]).toMatchObject({
+      number: 7,
+      title: "Direct issue",
+      state: "OPEN",
+      labels: [{ name: "bug", color: "ff0000" }],
+    });
+    const thread = await githubWorkItemThread(".", "owner/repo", "issue", 7) as any;
+    expect(thread.comments[0]).toMatchObject({ author: "aman", body: "hello" });
+    const diff = await githubPrDiff(".", "owner/repo", 7, false) as any;
+    expect(diff.patch).toContain("diff --git");
+    expect(diff.files).toEqual([{ path: "a", additions: 1, deletions: 0 }]);
+  });
+  expect(requests[0]?.authorization).toBe(`Bearer ${token}`);
+  expect(requests.some((request) => request.url.includes("/issues?state=open"))).toBe(true);
+  expect(requests.some((request) => request.url.endsWith("/graphql"))).toBe(true);
+});
+
+it("uses scoped OAuth credentials directly for GitHub comments and pull-request actions", async () => {
+  const calls: Array<{ url: string; method: string; body: unknown }> = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({
+      url,
+      method: init?.method ?? "GET",
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+    });
+    if (url.endsWith("/issues/7/comments"))
+      return new Response(JSON.stringify({ html_url: "https://github.com/owner/repo/issues/7#issuecomment-1" }), { status: 201 });
+    if (url.endsWith("/pulls/7") && init?.method === "PATCH")
+      return new Response(JSON.stringify({ state: "closed" }), { status: 200 });
+    if (url.endsWith("/pulls/7")) {
+      return new Response(JSON.stringify({
+        number: 7,
+        title: "Direct pull",
+        html_url: "https://github.com/owner/repo/pull/7",
+        state: "closed",
+        user: { login: "aman" },
+        labels: [],
+        assignees: [],
+      }), { status: 200 });
+    }
+    return new Response("not found", { status: 404, statusText: "Not Found" });
+  }));
+  await withGithubToken(token, async () => {
+    const url = await githubWorkItemComment(".", "owner/repo", "issue", 7, "A comment", "");
+    expect(url).toBe("https://github.com/owner/repo/issues/7#issuecomment-1");
+    const row = await githubPrAction(".", "owner/repo", 7, "close") as any;
+    expect(row).toMatchObject({ number: 7, state: "CLOSED" });
+  });
+  expect(calls.find((call) => call.url.endsWith("/issues/7/comments"))).toMatchObject({
+    method: "POST",
+    body: { body: "A comment" },
+  });
+  expect(calls.find((call) => call.url.endsWith("/pulls/7") && call.method === "PATCH")?.body).toEqual({ state: "closed" });
+});
+
+it("creates pull requests through the direct GitHub API when browser auth is scoped", async () => {
+  const repo = join(directory, "repo");
+  await mkdir(repo);
+  execFileSync("git", ["init", "-q"], { cwd: repo });
+  execFileSync("git", ["remote", "add", "origin", "https://github.com/owner/repo.git"], { cwd: repo });
+  const calls: Array<{ url: string; method: string; body: any }> = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({
+      url: String(input),
+      method: init?.method ?? "GET",
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+    });
+    return new Response(JSON.stringify({ html_url: "https://github.com/owner/repo/pull/9" }), { status: 201 });
+  }));
+  const output = await withGithubToken(token, () => githubGh(repo, [
+    "pr", "create", "--title", "Title", "--body", "Body", "--base", "main", "--head", "branch",
+  ]));
+  expect(output).toBe("https://github.com/owner/repo/pull/9");
+  expect(calls[0]).toMatchObject({
+    url: "https://api.github.com/repos/owner/repo/pulls",
+    method: "POST",
+    body: { title: "Title", body: "Body", base: "main", head: "branch" },
+  });
+});
+
+it("resolves the current branch pull request through the direct GitHub API", async () => {
+  const repo = join(directory, "branch-repo");
+  await mkdir(repo);
+  execFileSync("git", ["init", "-q", "-b", "feature"], { cwd: repo });
+  execFileSync("git", ["remote", "add", "origin", "https://github.com/owner/repo.git"], { cwd: repo });
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/pulls?state=open&head=")) {
+      expect(decodeURIComponent(url)).toContain("head=owner:feature");
+      return new Response(JSON.stringify([{
+        number: 11,
+        title: "Branch pull",
+        html_url: "https://github.com/owner/repo/pull/11",
+        state: "open",
+      }]), { status: 200 });
+    }
+    return new Response("not found", { status: 404, statusText: "Not Found" });
+  }));
+  const output = await withGithubToken(token, () => githubGh(repo, [
+    "pr", "view", "--json", "number,title,url,state",
+  ]));
+  expect(JSON.parse(output)).toMatchObject({
+    number: 11,
+    title: "Branch pull",
+    url: "https://github.com/owner/repo/pull/11",
+    state: "OPEN",
+  });
+});
+
+it("fills pull request metadata from commits through the direct GitHub API", async () => {
+  const repo = join(directory, "fill-repo");
+  await mkdir(repo);
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: repo });
+  await writeFile(join(repo, "file.txt"), "base");
+  execFileSync("git", ["add", "file.txt"], { cwd: repo });
+  execFileSync("git", ["commit", "-qm", "Base"], { cwd: repo });
+  execFileSync("git", ["update-ref", "refs/remotes/origin/main", "HEAD"], { cwd: repo });
+  execFileSync("git", ["remote", "add", "origin", "https://github.com/owner/repo.git"], { cwd: repo });
+  execFileSync("git", ["checkout", "-qb", "feature"], { cwd: repo });
+  await writeFile(join(repo, "file.txt"), "change");
+  execFileSync("git", ["commit", "-qam", "Direct title", "-m", "Direct body"], { cwd: repo });
+  const calls: Array<{ url: string; method: string; body: any }> = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({
+      url,
+      method: init?.method ?? "GET",
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+    });
+    if (url.endsWith("/repos/owner/repo") && !init?.method?.includes("POST"))
+      return new Response(JSON.stringify({ full_name: "owner/repo", default_branch: "main" }), { status: 200 });
+    if (url.endsWith("/repos/owner/repo/pulls"))
+      return new Response(JSON.stringify({ html_url: "https://github.com/owner/repo/pull/10" }), { status: 201 });
+    return new Response("not found", { status: 404, statusText: "Not Found" });
+  }));
+  const output = await withGithubToken(token, () => githubGh(repo, ["pr", "create", "--fill"]));
+  expect(output).toBe("https://github.com/owner/repo/pull/10");
+  expect(calls.find((call) => call.method === "POST")?.body).toEqual({
+    title: "Direct title",
+    body: "Direct body",
+    base: "main",
+    head: "feature",
+  });
 });
