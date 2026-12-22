@@ -1294,7 +1294,10 @@ export async function startWebServer(options: {
           }
           return;
         }
-        if (!authorized(request)) {
+        // The login page's logo is its one external asset; everything else it
+        // needs is inline, so only this file is readable before sign-in.
+        const publicAsset = request.method === "GET" && url.pathname === "/monocode.png";
+        if (!authorized(request) && !publicAsset) {
           if (request.method === "GET" && !url.pathname.startsWith("/web/")) {
             response.writeHead(302, { Location: `/login?next=${encodeURIComponent(url.pathname)}` });
             response.end();

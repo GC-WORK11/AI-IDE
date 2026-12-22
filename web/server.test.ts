@@ -40,6 +40,7 @@ beforeAll(async () => {
   await writeFile(join(dist, "index.html"), "<html><head></head><body>AI-IDE</body></html>");
   await writeFile(join(dist, "assets", "app-abcdef12.js"), "console.log('ai-id')");
   await writeFile(join(dist, "assets", "app-abcdef12.js.br"), brotliCompressSync("brotli-test"));
+  await writeFile(join(dist, "monocode.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
   await writeFile(join(root, "outside.txt"), "outside");
   await symlink(join(root, "outside.txt"), join(dist, "escape.txt"));
   process.env.AI_ID_ACCESS_TOKEN = TOKEN;
@@ -51,6 +52,17 @@ afterAll(async () => {
   await server.close();
   await rm(root, { recursive: true, force: true });
   delete process.env.AI_ID_ACCESS_TOKEN;
+});
+
+
+test("serves only the login logo before sign-in while other assets stay gated", async () => {
+  const logo = await request("/monocode.png");
+  expect(logo.status).toBe(200);
+  expect(new Uint8Array(await logo.arrayBuffer())[0]).toBe(0x89);
+
+  const script = await request("/assets/app-abcdef12.js");
+  expect(script.status).toBe(302);
+  expect(script.headers.get("location")).toBe("/login?next=%2Fassets%2Fapp-abcdef12.js");
 });
 
 test("gates the app behind the access key and creates an HttpOnly session", async () => {
