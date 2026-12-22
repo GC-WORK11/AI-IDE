@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { brotliCompressSync } from "node:zlib";
 import { connect } from "node:net";
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { startWebServer } from "./server";
 
 const TOKEN = "web-server-test-access-key";
@@ -184,4 +184,97 @@ test("refuses accidental plaintext non-loopback deployment before starting a hos
   await expect(
     startWebServer({ port: 0, host: "0.0.0.0", dataDir: join(root, "public-data"), distDir: join(root, "dist") }),
   ).rejects.toThrow("AI_ID_TRUSTED_TLS_PROXY");
+});
+
+test("browser GitHub device sign-in polls pending, stores no token in responses, and connects", async () => {
+  const clientId = "aiidtestclient123";
+  const accessToken = "gho_test_device_token_12345678901234567890";
+  const previousClient = process.env.AI_ID_GITHUB_CLIENT_ID;
+  const originalFetch = global.fetch;
+  let exchanges = 0;
+  process.env.AI_ID_GITHUB_CLIENT_ID = clientId;
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === "https://github.com/login/device/code") {
+      return new Response(JSON.stringify({
+        device_code: "device-secret",
+        user_code: "ABCD-1234",
+        verification_uri: "https://github.com/login/device",
+        expires_in: 60,
+        interval: 1,
+      }), { status: 200 });
+    }
+    if (url === "https://github.com/login/oauth/access_token") {
+      exchanges++;
+      if (exchanges === 1) {
+        return new Response(JSON.stringify({
+          error: "authorization_pending",
+          error_description: "pending",
+        }), { status: 400 });
+      }
+      return new Response(JSON.stringify({
+        access_token: accessToken,
+        refresh_token: "refresh_test_token_12345678901234567890",
+        expires_in: 3600,
+        scope: "repo workflow read:org offline_access",
+        token_type: "bearer",
+      }), { status: 200 });
+    }
+    return originalFetch(input, init);
+  }));
+  try {
+    const begun = await invoke("git_github_connect_begin");
+    expect(begun.status).toBe(200);
+    expect(begun.body.result.userCode).toBe("ABCD-1234");
+    expect(JSON.stringify(begun.body)).not.toContain("device-secret");
+    expect(JSON.stringify(begun.body)).not.toContain(accessToken);
+
+    const first = await invoke("git_github_connect_poll", { jobId: begun.body.result.jobId });
+    expect(first.body.result.status).toBe("pending");
+    await new Promise((resolve) => setTimeout(resolve, 1050));
+    const pending = await invoke("git_github_connect_poll", { jobId: begun.body.result.jobId });
+    expect(pending.body.result.status).toBe("pending");
+    await new Promise((resolve) => setTimeout(resolve, 1050));
+    const connected = await invoke("git_github_connect_poll", { jobId: begun.body.result.jobId });
+    expect(connected.body.result.status).toBe("connected");
+    expect(JSON.stringify(connected.body)).not.toContain(accessToken);
+
+    const status = await invoke("git_github_status");
+    expect(status.body.result).toMatchObject({ connected: true, authenticated: true, oauth: true });
+    expect(JSON.stringify(status.body)).not.toContain(accessToken);
+    await invoke("git_github_disconnect");
+  } finally {
+    vi.unstubAllGlobals();
+    if (previousClient === undefined) delete process.env.AI_ID_GITHUB_CLIENT_ID;
+    else process.env.AI_ID_GITHUB_CLIENT_ID = previousClient;
+  }
+}, 10_000);
+
+test("expired browser GitHub device sign-in cannot be polled", async () => {
+  const previousClient = process.env.AI_ID_GITHUB_CLIENT_ID;
+  const originalFetch = global.fetch;
+  process.env.AI_ID_GITHUB_CLIENT_ID = "aiidtestclient123";
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input) === "https://github.com/login/device/code") {
+      return new Response(JSON.stringify({
+        device_code: "expired-device-secret",
+        user_code: "EXPR-0000",
+        verification_uri: "https://github.com/login/device",
+        expires_in: 0,
+        interval: 1,
+      }), { status: 200 });
+    }
+    return originalFetch(input, init);
+  }));
+  try {
+    const begun = await invoke("git_github_connect_begin");
+    expect(begun.status).toBe(200);
+    const poll = await invoke("git_github_connect_poll", { jobId: begun.body.result.jobId });
+    expect(poll.status).toBe(400);
+    expect(poll.body.error).toContain("expired");
+  } finally {
+    vi.unstubAllGlobals();
+    if (previousClient === undefined) delete process.env.AI_ID_GITHUB_CLIENT_ID;
+    else process.env.AI_ID_GITHUB_CLIENT_ID = previousClient;
+  }
 });
