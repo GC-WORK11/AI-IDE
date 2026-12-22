@@ -11,6 +11,7 @@ await build({
   loader: {
     ".ps1": "text",
     ".sh": "text",
+    ".py": "text",
   },
   define: { "import.meta.hot": "undefined" },
   sourcemap: true,

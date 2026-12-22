@@ -924,7 +924,7 @@ export async function startWebServer(options: {
       }
     }
   };
-  for (const event of ["harness-stdout", "harness-stderr", "harness-exit", "harness-sse", "harness-sse-end"]) {
+  for (const event of ["harness-stdout", "harness-stderr", "harness-exit", "harness-sse", "harness-sse-end", "pty-data", "pty-exit"]) {
     await host.backend.listen(event, ({ payload }) => broadcastEvent(event, payload));
   }
 
@@ -1191,7 +1191,8 @@ export async function startWebServer(options: {
       command === "harness_sse_open" ||
       command === "harness_sse_close" ||
       command === "harness_write" ||
-      command === "harness_kill"
+      command === "harness_kill" ||
+      command.startsWith("pty_")
     ) {
       return host.backend.invoke(command, args);
     }

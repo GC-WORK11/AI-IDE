@@ -18,6 +18,7 @@ import {
   type RemoteProvider,
 } from "../src/features/connections/model/protocol";
 import { loginShellPath, providerLaunch, resolveProvider } from "./process";
+import { PtyManager } from "./pty";
 
 const exec = promisify(execFile);
 const ALLOWED_EXEC_ARGS: readonly (readonly string[])[] = [
@@ -101,6 +102,9 @@ function loopbackUrl(value: unknown): string {
 /** Native process implementation for the headless execution proof. */
 export class HostChildBackend implements ChildBackend {
   private events = new EventEmitter();
+  private readonly ptys = new PtyManager((event, payload) =>
+    this.emit(event, payload),
+  );
   private children = new Map<string, ChildProcessWithoutNullStreams>();
   private streams = new Map<string, AbortController>();
   private closing = false;
@@ -249,6 +253,32 @@ export class HostChildBackend implements ChildBackend {
         return undefined as T;
       case "harness_kill_all":
         await this.close();
+        return undefined as T;
+      case "pty_spawn":
+        await this.ptys.spawn(
+          String(args.id ?? ""),
+          String(args.cwd ?? ""),
+          Number(args.cols ?? 80),
+          Number(args.rows ?? 24),
+        );
+        return undefined as T;
+      case "pty_write":
+        this.ptys.write(String(args.id ?? ""), String(args.data ?? ""));
+        return undefined as T;
+      case "pty_resize":
+        this.ptys.resize(
+          String(args.id ?? ""),
+          Number(args.cols ?? 80),
+          Number(args.rows ?? 24),
+        );
+        return undefined as T;
+      case "pty_status":
+        return this.ptys.status(String(args.id ?? "")) as T;
+      case "pty_kill":
+        this.ptys.kill(String(args.id ?? ""));
+        return undefined as T;
+      case "pty_kill_all":
+        this.ptys.killAll();
         return undefined as T;
       default:
         throw new Error(`Unsupported headless process operation: ${command}`);
@@ -476,6 +506,7 @@ export class HostChildBackend implements ChildBackend {
 
   async close(): Promise<void> {
     this.closing = true;
+    this.ptys.killAll();
     for (const id of this.streams.keys()) this.stopStream(id);
     await Promise.all([...this.children.keys()].map((id) => this.kill(id)));
   }
