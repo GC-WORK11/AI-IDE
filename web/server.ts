@@ -919,6 +919,13 @@ export async function startWebServer(options: {
     for (const client of [...eventClients]) {
       try {
         client.write(frame);
+        // A client reading too slowly otherwise grows server memory without
+        // bound behind high-volume terminal output; dropping it forces a
+        // clean reconnect instead of an unbounded buffer.
+        if (client.writableLength > 4 * 1024 * 1024) {
+          eventClients.delete(client);
+          client.destroy();
+        }
       } catch {
         eventClients.delete(client);
       }

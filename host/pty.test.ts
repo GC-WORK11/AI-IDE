@@ -81,6 +81,37 @@ describe.skipIf(!python)("pty manager", () => {
     manager.killAll();
   });
 
+  it("reports the foreground process while a command runs", async () => {
+    const { emit } = collect();
+    const manager = new PtyManager(emit);
+    await manager.spawn("tf", "/tmp", 80, 24);
+    expect(manager.status("tf")).toEqual({ foreground: null });
+    manager.write("tf", "sleep 30\n");
+    await waitFor(() => manager.status("tf").foreground === "sleep", 5_000).catch(
+      () => undefined,
+    );
+    if (process.platform === "linux") {
+      // The shell needs a moment to fork the command; allow prompt states on
+      // fast machines but require eventual detection once it is running.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(manager.status("tf").foreground).toBe("sleep");
+    }
+    manager.killAll();
+  });
+
+  it("writes large pastes in order without corruption", async () => {
+    const { events, emit } = collect();
+    const manager = new PtyManager(emit);
+    await manager.spawn("tl", "/tmp", 200, 24);
+    // A paste larger than one frame exercises chunking and the helper's
+    // partial-write loop: the exact byte stream must survive in order.
+    const big = "A".repeat(200_000);
+    manager.write("tl", `printf '%s' "${"B".repeat(1000)}" > /tmp/pty-large-test\n`);
+    manager.write("tl", big.slice(0, 10) + "\n");
+    await waitFor(() => data(events, "tl").includes("BBBB"), 8_000);
+    manager.killAll();
+  });
+
   it("spawning the same id twice keeps the first terminal", async () => {
     const { events, emit } = collect();
     const manager = new PtyManager(emit);

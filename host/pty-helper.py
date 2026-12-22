@@ -40,6 +40,10 @@ def main() -> int:
 
     resize(rows, cols)
 
+    # The host reads this line to learn the shell pid for foreground queries.
+    sys.stderr.write(f"PID {pid}\n")
+    sys.stderr.flush()
+
     child_status = [None]
 
     def reap() -> bool:
@@ -116,10 +120,17 @@ def main() -> int:
             payload = bytes(frame[3 : 3 + size])
             del frame[: 3 + size]
             if kind == 0:
-                try:
-                    os.write(master, payload)
-                except OSError:
-                    master_open = False
+                view = memoryview(payload)
+                while view:
+                    try:
+                        written = os.write(master, view)
+                    except BlockingIOError:
+                        select.select([], [master], [], 0.25)
+                        continue
+                    except OSError:
+                        master_open = False
+                        break
+                    view = view[written:]
             elif kind == 1 and len(payload) == 4:
                 resize((payload[0] << 8) | payload[1], (payload[2] << 8) | payload[3])
         if reap():
