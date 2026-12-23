@@ -321,12 +321,21 @@ const LOGIN_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><
 const pairSecretRaw=(location.hash.match(/access=([^&]+)/)||[])[1];const pairSecret=pairSecretRaw?decodeURIComponent(pairSecretRaw):'';
 if(pairSecret){
   history.replaceState(null,'',location.pathname+location.search);
+  // A tunnel hiccup exactly here used to burn the one-shot secret while the
+  // browser kept nothing. Reuse an existing same-origin pair first, and write
+  // the new credential the instant redeem answers — before anything else can fail.
+  const existing=(()=>{try{const ep=JSON.parse(localStorage.getItem('ai-id.pair')||'null');return ep&&ep.endpoint===location.origin?ep.token:null}catch{return null}})();
+  if(existing){
+    const reuse=await fetch('/web/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:existing})});
+    if(reuse.ok){location.href=safeNext();return}
+  }
   try{
     const rr=await fetch('/web/pair/redeem',{method:'POST',headers:{'content-type':'application/json','x-ai-id-request':'1'},body:JSON.stringify({secret:pairSecret})});
     if(rr.ok){
       const {deviceToken}=await rr.json();
+      try{localStorage.setItem('ai-id.pair',JSON.stringify({endpoint:location.origin,token:deviceToken}))}catch{}
       const r=await fetch('/web/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:deviceToken})});
-      if(r.ok){try{localStorage.setItem('ai-id.pair',JSON.stringify({endpoint:location.origin,token:deviceToken}))}catch{}const raw=new URLSearchParams(location.search).get('next')||'/';const dest=new URL(raw,location.origin);location.href=dest.origin===location.origin?raw:'/'}
+      if(r.ok){try{const oldPair=JSON.parse(localStorage.getItem('ai-id.pair')||'null');if(oldPair&&oldPair.token&&oldPair.token!==deviceToken)fetch('/web/device/revoke',{method:'POST',headers:{'content-type':'application/json','x-ai-id-request':'1','authorization':'Bearer '+oldPair.token},body:JSON.stringify({deviceToken:oldPair.token}),keepalive:true}).catch(()=>{})}catch{}try{localStorage.setItem('ai-id.pair',JSON.stringify({endpoint:location.origin,token:deviceToken}))}catch{}const raw=new URLSearchParams(location.search).get('next')||'/';const dest=new URL(raw,location.origin);location.href=dest.origin===location.origin?raw:'/'}
     }else document.querySelector('.error').textContent='This pairing link did not match a running server.';
   }catch{document.querySelector('.error').textContent='This pairing link did not match a running server.'}
 }
