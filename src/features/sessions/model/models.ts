@@ -822,6 +822,12 @@ export function preferredModelId(harness: HarnessId): string {
   if (saved) return saved;
   const last = loadLastModelChoice();
   if (last?.harness === harness) return last.model;
+  // The operator intent for this product: an opencode session with no
+  // explicit user choice runs the Fireworks DeepSeek model. The catalog
+  // overlay would otherwise substitute a free tier model whose usage cap
+  // makes the composer dead on arrival — the id below is passed straight
+  // to the opencode CLI, which accepts provider/model ids directly.
+  if (harness === "opencode") return DEFAULT_MODEL_ID.opencode;
   return defaultModelId(harness);
 }
 
