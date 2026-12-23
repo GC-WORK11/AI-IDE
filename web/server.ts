@@ -990,6 +990,24 @@ export async function startWebServer(options: {
     eventTickets.delete(ticket);
     return expiry !== undefined && expiry > Date.now();
   };
+  const closeEventClients = () => {
+    for (const client of [...wsClients]) {
+      try {
+        client.close();
+      } catch {
+        /* already closed */
+      }
+    }
+    wsClients.clear();
+    for (const client of [...eventClients]) {
+      try {
+        client.end();
+      } catch {
+        /* already closed */
+      }
+    }
+    eventClients.clear();
+  };
   let wsServer: WebSocketServer | null = null;
   const wsClients = new Set<{ send: (data: string) => void; close: () => void; bufferedAmount?: number }>();
   const eventClients = new Set<ServerResponse>();
@@ -1522,10 +1540,13 @@ export async function startWebServer(options: {
         if (url.pathname === "/web/logout" && request.method === "POST") {
           // Signing out revokes the device credential itself, not merely the
           // browser cookie: a lost or retired device's bearer token dies here
-          // instead of living on until restart or expiry.
+          // instead of living on until restart or expiry. Every live event
+          // stream closes with it — a revoked device must not keep listening;
+          // valid devices mint a fresh ticket within a second, revoked ones
+          // cannot.
           const presented =
             request.headers.authorization?.match(/^Bearer (.+)$/)?.[1] ?? cookies(request).get(COOKIE) ?? "";
-          if (presented) deviceTokens.delete(deviceTokenDigest(presented));
+          if (presented && deviceTokens.delete(deviceTokenDigest(presented))) closeEventClients();
           response.writeHead(204, {
             "Set-Cookie": `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`,
           });
@@ -1538,7 +1559,7 @@ export async function startWebServer(options: {
           // from the laptop that is still paired.
           const input = await readBody(request).catch(() => ({}));
           const target = typeof input.deviceToken === "string" ? input.deviceToken : "";
-          if (target) deviceTokens.delete(deviceTokenDigest(target));
+          if (target && deviceTokens.delete(deviceTokenDigest(target))) closeEventClients();
           response.writeHead(204);
           response.end();
           return;
