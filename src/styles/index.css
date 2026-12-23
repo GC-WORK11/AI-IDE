@@ -4467,7 +4467,10 @@ html.ai-id-web .window-controls {
    sidebar drawer is open; tapping it closes the drawer. */
 html.ai-id-web .mobile-drawer-scrim {
   position: fixed;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: min(84vw, 320px);
   z-index: 59;
   background: rgb(0 0 0 / 0.45);
   backdrop-filter: blur(2px);

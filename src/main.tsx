@@ -147,6 +147,11 @@ void Promise.all([
 if (window.matchMedia("(max-width: 700px)").matches) {
   const scrim = document.createElement("div");
   scrim.className = "mobile-drawer-scrim";
+  // The scrim must share the app's stacking context — appended to <body> it
+  // z-fights the whole app root and ends up eating every tap on the screen.
+  // Attaching inside the app root keeps z-index comparisons local and correct.
+  const scrimParent = () =>
+    (document.getElementById("root") as HTMLElement | null) ?? document.body;
   let scrimAttached = false;
   const sidebarOpen = () =>
     !!document.querySelector(".inset-rail-host aside");
@@ -159,7 +164,7 @@ if (window.matchMedia("(max-width: 700px)").matches) {
   const syncScrim = () => {
     const open = sidebarOpen();
     if (open && !scrimAttached) {
-      document.body.appendChild(scrim);
+      scrimParent().appendChild(scrim);
       scrimAttached = true;
       requestAnimationFrame(() => scrim.classList.add("visible"));
     } else if (!open && scrimAttached) {
