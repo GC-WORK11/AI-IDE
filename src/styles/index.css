@@ -4388,6 +4388,68 @@ html.ai-id-web .window-controls {
     font-size: 16px; /* prevents iOS zoom-on-focus */
   }
 
+  /* Hamburger-driven projects rail: the rail hides off-canvas until the
+     floating button opens it as a liquid-glass overlay. Scoped strictly to
+     nav[aria-label="Projects"] — the one element that is the app rail —
+     and driven by a class with real wired state. */
+  html.ai-id-web nav[aria-label="Projects"] {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 60;
+    width: min(84vw, 320px);
+    transform: translateX(-102%);
+    transition: transform 200ms ease;
+    background: color-mix(in srgb, hsl(240 6% 9%) 74%, transparent);
+    backdrop-filter: blur(28px) saturate(1.5);
+    -webkit-backdrop-filter: blur(28px) saturate(1.5);
+    border-right: 1px solid hsl(0 0% 100% / 0.09);
+    box-shadow: 0 24px 80px rgb(0 0 0 / 0.55);
+  }
+
+  html.ai-id-web.mobile-rail-open nav[aria-label="Projects"] {
+    transform: translateX(0);
+  }
+
+  html.ai-id-web .mobile-hamburger {
+    position: fixed;
+    left: 10px;
+    bottom: 76px;
+    z-index: 70;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    border: 1px solid hsl(0 0% 100% / 0.14);
+    background: color-mix(in srgb, hsl(240 6% 14%) 66%, transparent);
+    backdrop-filter: blur(20px) saturate(1.5);
+    -webkit-backdrop-filter: blur(20px) saturate(1.5);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow: 0 8px 28px rgb(0 0 0 / 0.45);
+  }
+
+  html.ai-id-web .mobile-hamburger svg {
+    width: 20px;
+    height: 20px;
+    stroke: hsl(0 0% 100% / 0.85);
+  }
+
+  html.ai-id-web .mobile-rail-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 59;
+    background: rgb(0 0 0 / 0.4);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 200ms ease;
+  }
+
+  html.ai-id-web.mobile-rail-open .mobile-rail-scrim {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
   /* Liquid-glass treatment for floating surfaces */
   html.ai-id-web [data-composer-box],
   html.ai-id-web .inset-card,

@@ -137,7 +137,40 @@ void Promise.all([
   ]) => {
     performance.mark("monocode:workspace-ready");
     const installedUpdate = windowTransfer ? null : consumeInstalledUpdate();
-    ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+    
+// Mobile hamburger: real wired state on documentElement, phone widths only.
+// Tapping the button or the scrim toggles the rail overlay; selecting a
+// project inside the rail closes it again.
+if (window.matchMedia("(max-width: 700px)").matches) {
+  const burger = document.createElement("button");
+  burger.className = "mobile-hamburger";
+  burger.setAttribute("aria-label", "Open projects");
+  burger.innerHTML =
+    '<svg viewBox="0 0 20 20" fill="none" stroke-width="1.8" stroke-linecap="round"><path d="M3 5h14M3 10h14M3 15h14"/></svg>';
+  const scrim = document.createElement("div");
+  scrim.className = "mobile-rail-scrim";
+  const toggle = (open: boolean) => {
+    document.documentElement.classList.toggle("mobile-rail-open", open);
+  };
+  burger.addEventListener("click", () => {
+    toggle(!document.documentElement.classList.contains("mobile-rail-open"));
+  });
+  scrim.addEventListener("click", () => toggle(false));
+  document.addEventListener("click", (event) => {
+    const target = event.target as HTMLElement;
+    if (
+      document.documentElement.classList.contains("mobile-rail-open") &&
+      target.closest('nav[aria-label="Projects"] button') &&
+      !target.closest('[aria-label="Toggle Projects"]')
+    ) {
+      toggle(false);
+    }
+  });
+  document.body.appendChild(scrim);
+  document.body.appendChild(burger);
+}
+
+ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
       <React.StrictMode>
         <BootGate>
           <App
