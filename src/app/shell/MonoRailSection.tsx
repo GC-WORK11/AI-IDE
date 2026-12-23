@@ -242,7 +242,7 @@ export function MonoRailSection({
               <button
                 type="button"
                 data-no-drag
-                title="Mono options"
+                title="Agent options"
                 aria-label={`${look.name} options`}
                 aria-haspopup="menu"
                 onPointerDown={(event) => event.stopPropagation()}
@@ -333,7 +333,7 @@ function MonoMenu({
         onClose();
       }}
       role="menu"
-      aria-label="Mono options"
+      aria-label="Agent options"
       onContextMenu={(event) => event.preventDefault()}
       className="p-2"
     >
@@ -342,7 +342,7 @@ function MonoMenu({
         value={name}
         placeholder={defaultMonoName(mono.mascot)}
         maxLength={40}
-        aria-label="Mono name"
+        aria-label="Agent name"
         onChange={(event) => setName(event.target.value)}
         onBlur={commitName}
         onKeyDown={(event) => {
