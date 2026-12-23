@@ -703,7 +703,7 @@ async function postWebInvoke<T>(
   }
   let value: WebInvokeResult<T>;
   try {
-    value = (await response.json().catch(() => ({}))) as WebInvokeResult<T>;
+    value = (await response.json()) as WebInvokeResult<T>;
   } catch (error) {
     if (controller.signal.aborted) {
       throw new Error("AI-IDE server stalled mid-response — the machine may be unreachable");
@@ -711,6 +711,9 @@ async function postWebInvoke<T>(
     throw error;
   } finally {
     clearTimeout(timeout);
+  }
+  if (controller.signal.aborted) {
+    throw new Error("AI-IDE server stalled mid-response — the machine may be unreachable");
   }
   if (!response.ok || value.error) {
     throw new Error(value.error ?? `AI-IDE server returned HTTP ${response.status}`);
@@ -728,7 +731,7 @@ async function flushWebInvokes(): Promise<void> {
       const value = await postWebInvoke("/web/invoke", {
         command: item.command,
         args: item.args,
-      });
+      }, item.command);
       item.resolve(value.result);
     } catch (error) {
       item.reject(error instanceof Error ? error : new Error(String(error)));
@@ -744,6 +747,9 @@ async function flushWebInvokes(): Promise<void> {
           args: item.args,
         })),
       },
+      // A batch carrying a composer generation inherits its long window —
+      // most text.prompt invokes reach the server through this path.
+      batch.some((item) => item.command === "text.prompt") ? "text.prompt" : undefined,
     );
     const results = value.result;
     if (!Array.isArray(results) || results.length !== batch.length)
