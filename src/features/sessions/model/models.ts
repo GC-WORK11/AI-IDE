@@ -428,6 +428,19 @@ export function resolveModel(harness: HarnessId, id?: string): AgentModel {
         available,
       );
     }
+    // opencode accepts any provider/model id directly — catalog membership
+    // is display metadata, not validity. A connected-provider model the
+    // catalog has not listed yet (auth added after discovery, a slow serve
+    // API) must pass through as-is rather than silently become the catalog's
+    // first free-tier entry.
+    if (harness === "opencode" && /^opencode:[a-z0-9]+\//.test(requested)) {
+      const nativeId = requested.slice("opencode:".length);
+      const shortName = nativeId.split("/").pop() ?? nativeId;
+      return withAliasSettings(
+        { id: requested, harness, name: shortName, nativeId },
+        available,
+      );
+    }
   }
   // Codex has no built-in catalog. During startup, retain the saved model
   // until discovery finishes instead of borrowing another provider's model.
