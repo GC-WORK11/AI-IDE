@@ -4,7 +4,7 @@ import { createReadStream, existsSync } from "node:fs";
 import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { brotliCompressSync, gzipSync, constants as zlibConstants } from "node:zlib";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
@@ -330,12 +330,17 @@ const MIME: Record<string, string> = {
 
 const LOGIN_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI-IDE</title><style>
 :root{color-scheme:dark}body{margin:0;min-height:100vh;display:grid;place-items:center;background:hsl(240 0% 9%);color:#eee;font:14px/system-ui,-apple-system,Segoe UI,sans-serif}form{width:min(360px,calc(100vw - 32px));padding:24px;border:1px solid #ffffff1c;border-radius:16px;background:#ffffff08;box-shadow:0 24px 80px #0007}img{width:48px;height:48px}h1{margin:12px 0 4px;font-size:20px;font-weight:650}p{margin:0 0 18px;color:#aaa;line-height:1.45}input{box-sizing:border-box;width:100%;border:1px solid #ffffff24;border-radius:10px;background:#0003;color:#fff;padding:11px 12px;outline:none}input:focus{border-color:#7aa2ff}button{width:100%;margin-top:12px;border:0;border-radius:10px;background:#eef;color:#111;padding:11px 12px;font-weight:650;cursor:pointer}.local{background:transparent;color:#eef;border:1px solid #ffffff24}.error{min-height:18px;margin-top:10px;color:#ff8f8f;font-size:12px}</style></head><body><form method="post" action="/web/login"><img src="/monocode.png" alt=""><h1>AI-IDE</h1><p>Enter this server's access key. The key is printed in the server log on first start and stored in its private data directory.</p><input name="token" type="password" autocomplete="current-password" placeholder="Access key" required autofocus><button>Open AI-IDE</button><button class="local" type="button" id="local">Continue on this machine</button><div class="error"></div><script>(async()=>{
-const pairToken=(location.hash.match(/access=([A-Za-z0-9_-]+)/)||[])[1];
-if(pairToken){
+const pairSecretRaw=(location.hash.match(/access=([^&]+)/)||[])[1];const pairSecret=pairSecretRaw?decodeURIComponent(pairSecretRaw):'';
+if(pairSecret){
   history.replaceState(null,'',location.pathname+location.search);
-  const r=await fetch('/web/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:pairToken})});
-  if(r.ok){const raw=new URLSearchParams(location.search).get('next')||'/';const dest=new URL(raw,location.origin);location.href=dest.origin===location.origin?raw:'/'}
-  else document.querySelector('.error').textContent='This pairing link did not match a running server.';
+  try{
+    const rr=await fetch('/web/pair/redeem',{method:'POST',headers:{'content-type':'application/json','x-ai-id-request':'1'},body:JSON.stringify({secret:pairSecret})});
+    if(rr.ok){
+      const {deviceToken}=await rr.json();
+      const r=await fetch('/web/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:deviceToken})});
+      if(r.ok){const raw=new URLSearchParams(location.search).get('next')||'/';const dest=new URL(raw,location.origin);location.href=dest.origin===location.origin?raw:'/'}
+    }else document.querySelector('.error').textContent='This pairing link did not match a running server.';
+  }catch{document.querySelector('.error').textContent='This pairing link did not match a running server.'}
 }
 if(location.search.includes('bad'))document.querySelector('.error').textContent='That access key did not match.';const safeNext=()=>{const raw=new URLSearchParams(location.search).get('next')||'/';const dest=new URL(raw,location.origin);return dest.origin===location.origin?raw:'/'};
 document.getElementById('local').addEventListener('click',async()=>{const r=await fetch('/web/login-local',{method:'POST'});if(r.ok)location.href=safeNext();else document.querySelector('.error').textContent='Local one-click sign-in is unavailable here; use the access key.'});document.querySelector('form').addEventListener('submit',async(e)=>{e.preventDefault();const token=new FormData(e.target).get('token');const r=await fetch('/web/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token})});location.href=r.ok?safeNext():'/login?bad=1'})})()</script></form></body></html>`;
@@ -441,6 +446,34 @@ async function accessToken(dataDir: string): Promise<{ token: string; generated:
   const token = randomBytes(32).toString("base64url");
   await writeFile(file, `${token}\n`, { mode: 0o600 });
   return { token, generated: true };
+}
+
+type PairingSecret = {
+  secret: string;
+  expiresAt: number;
+  redeemed: boolean;
+};
+
+const PAIRING_SECRET_TTL_MS = 12 * 60 * 1000;
+
+async function mintPairingSecret(dataDir: string, chosen?: string): Promise<PairingSecret> {
+  // One-time, twelve minutes to live: a copied or leaked link cannot enroll
+  // anything after its single use or after the window closes. The operator
+  // may choose the secret themselves for the first pairing — it is pairing
+  // material only, never an API credential, and it dies with its redemption.
+  // Never written to disk: the connector generates and passes startup
+  // secrets itself, and re-mints are returned to the loopback operator
+  // directly, so no pairing secret — above all an operator-chosen one —
+  // persists anywhere after its single use or expiry.
+  return {
+    secret: chosen ?? randomBytes(24).toString("base64url"),
+    expiresAt: Date.now() + PAIRING_SECRET_TTL_MS,
+    redeemed: false,
+  };
+}
+
+function deviceTokenDigest(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
 }
 
 export function githubCredentialTransportAllowed(machine: StoredMachine): boolean {
@@ -922,6 +955,12 @@ export async function startWebServer(options: {
   };
   await connections.upsert(self);
   const access = await accessToken(dataDir);
+  let pairing = await mintPairingSecret(dataDir, process.env.AI_ID_PAIRING_SECRET || undefined);
+  /** Device tokens are memory-only and per server instance: a restart revokes
+   * every paired device, which then re-pairs explicitly, and two servers in
+   * one process never accept each other's credentials. Only each token's
+   * SHA-256 is held, so memory disclosure never yields one. */
+  const deviceTokens = new Map<string, { createdAt: number }>();
   const secureCookies = process.env.AI_ID_SECURE_COOKIES === "1" || process.env.AI_ID_TRUSTED_TLS_PROXY === "1";
   // Per-request TLS detection: behind a tunnel or reverse proxy the scheme
   // arrives in forwarding headers even when the socket itself is plaintext.
@@ -988,12 +1027,23 @@ export async function startWebServer(options: {
     await host.backend.listen(event, ({ payload }) => broadcastEvent(event, payload));
   }
 
+  const isDeviceToken = (token: string) => deviceTokens.has(deviceTokenDigest(token));
   const authorized = (request: IncomingMessage) => {
     const bearer = request.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
-    if (bearer && sameSecret(bearer, access.token)) return true;
-    // Cross-origin callers authenticate with the bearer key only: cookies
-    // are a same-origin credential and never count on a reflected-Origin
-    // request, regardless of what the client offers.
+    if (bearer) {
+      // Cross-origin machine access requires a redemption-issued device
+      // token; the root administrative key never leaves the server operator's
+      // hands and is rejected as a bearer everywhere.
+      if (isDeviceToken(bearer)) return true;
+      const origin = request.headers.origin;
+      // The root administrative key is server-local. Loopback sockets prove
+      // nothing here — every tunnel connection also arrives from 127.0.0.1 —
+      // so the request Host decides: the root key answers only when the
+      // caller dialed this machine's own loopback address, never a public
+      // tunnel or LAN name.
+      if (!origin && loopbackHostHeader(request.headers.host) && sameSecret(bearer, access.token))
+        return true;
+    }
     const origin = request.headers.origin;
     if (origin) {
       try {
@@ -1002,8 +1052,14 @@ export async function startWebServer(options: {
         return false;
       }
     }
+    // Cookie sessions are same-origin only. Root-key cookies count only on
+    // this machine's own loopback address — the root credential is
+    // server-local in every form, so a public tunnel never answers to it,
+    // while device-token cookies work anywhere.
     const cookie = cookies(request).get(COOKIE);
-    return !!cookie && sameSecret(cookie, access.token);
+    if (!cookie) return false;
+    if (isDeviceToken(cookie)) return true;
+    return loopbackHostHeader(request.headers.host) && sameSecret(cookie, access.token);
   };
 
   const invoke = async (command: string, args: Record<string, unknown>): Promise<unknown> => {
@@ -1364,17 +1420,74 @@ export async function startWebServer(options: {
           response.end();
           return;
         }
+        if (url.pathname === "/web/pair/mint" && request.method === "POST") {
+          // Fresh pairing links mint only for the server operator dialing
+          // this machine's own loopback address — tunnel connections share
+          // loopback sockets, so the Host header is what proves server-local.
+          if (
+            !loopbackHostHeader(request.headers.host) ||
+            !sameSecret(request.headers.authorization?.match(/^Bearer (.+)$/)?.[1] ?? "", access.token)
+          ) {
+            sendJson(response, 403, { error: "Pairing links can only be minted on this machine" });
+            return;
+          }
+          pairing = await mintPairingSecret(dataDir);
+          sendJson(response, 200, { secret: pairing.secret, expiresInMs: PAIRING_SECRET_TTL_MS });
+          return;
+        }
+        if (url.pathname === "/web/pair/redeem" && request.method === "POST") {
+          if (request.headers["x-ai-id-request"] !== "1") {
+            sendJson(response, 403, { error: "Unsupported request origin" });
+            return;
+          }
+          const key = loginKey(request);
+          const input = await readBody(request).catch(() => ({}));
+          const secret = typeof input.secret === "string" ? input.secret : "";
+          // The pairing secret redeems only here — never as a general
+          // credential — into a device token, exactly once, inside its
+          // twelve-minute window. Correct secrets validate before throttling
+          // is even consulted: tunnels share one loopback peer address, so
+          // counting first would let strangers lock out the real operator.
+          const valid =
+            !!secret &&
+            !pairing.redeemed &&
+            pairing.expiresAt > Date.now() &&
+            sameSecret(secret, pairing.secret);
+          if (!valid) {
+            if (loginLimited(key)) {
+              sendJson(response, 429, { error: "Too many attempts" });
+              return;
+            }
+            loginFailed(key);
+            sendJson(response, 401, { error: "Pairing failed" });
+            return;
+          }
+          pairing.redeemed = true;
+          const deviceToken = randomBytes(24).toString("base64url");
+          deviceTokens.set(deviceTokenDigest(deviceToken), { createdAt: Date.now() });
+          sendJson(response, 200, { deviceToken });
+          return;
+        }
         if (url.pathname === "/web/login" && request.method === "POST") {
           const key = loginKey(request);
-          if (loginLimited(key)) {
+          const body = await readBody(request).catch(() => ({}));
+          // Correct credentials validate before throttling is consulted:
+          // tunneled Internet clients share one loopback peer address, so
+          // counting first would let strangers lock out the real operator.
+          const credentialValid =
+            typeof body.token === "string" &&
+            (deviceTokens.has(deviceTokenDigest(body.token)) ||
+              // The root key signs in only on this machine itself; on a
+              // public tunnel only device credentials belong.
+              (loopbackHostHeader(request.headers.host) && sameSecret(body.token, access.token)));
+          if (!credentialValid && loginLimited(key)) {
             sendJson(response, 429, { error: "Too many sign-in attempts. Wait one minute and try again." });
             return;
           }
-          const body = await readBody(request).catch(() => ({}));
-          if (typeof body.token === "string" && sameSecret(body.token, access.token)) {
+          if (credentialValid) {
             loginFailures.delete(key);
             response.writeHead(204, {
-              "Set-Cookie": `${COOKIE}=${encodeURIComponent(access.token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000${secureCookies || requestIsHttps(request) ? "; Secure" : ""}`,
+              "Set-Cookie": `${COOKIE}=${encodeURIComponent(body.token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000${secureCookies || requestIsHttps(request) ? "; Secure" : ""}`,
               "Cache-Control": "no-store",
             });
             response.end();

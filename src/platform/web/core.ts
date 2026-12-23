@@ -5,13 +5,15 @@ const STORE_PREFIX = "ai-id.local-command.";
 
 const PAIR_CONNECT_KEY = "ai-id.pair.connect";
 const PAIR_TOKEN_KEY = "ai-id.pair.token";
+let pairingRedemption: Promise<void> = Promise.resolve();
 let pairBootstrap: Promise<void> = Promise.resolve();
 
 if (typeof window !== "undefined" && typeof window.location !== "undefined") {
   try {
     const params = new URLSearchParams(window.location.search);
     const connect = params.get("connect");
-    const fragmentToken = /(?:^|[#&])access=([A-Za-z0-9_-]+)/.exec(window.location.hash)?.[1];
+    const fragmentTokenRaw = /(?:^|[#&])access=([^&]+)/.exec(window.location.hash)?.[1];
+    const fragmentToken = fragmentTokenRaw ? decodeURIComponent(fragmentTokenRaw) : undefined;
     if (connect) {
       // Endpoint and key bind atomically: a link pointing at a different
       // machine replaces both or neither, so a key is never sent anywhere
@@ -35,8 +37,29 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
         endpoint = null;
       }
       if (fragmentToken && endpoint) {
-        localStorage.setItem(PAIR_CONNECT_KEY, endpoint);
-        localStorage.setItem(PAIR_TOKEN_KEY, fragmentToken);
+        // The fragment secret is pairing material, not a credential: it is
+        // redeemed exactly once against the machine for a device token, and
+        // only that device token is stored or ever sent anywhere. The secret
+        // itself never touches storage, another request, or the address bar.
+        pairingRedemption = (async () => {
+          try {
+            const response = await fetch(`${endpoint}/web/pair/redeem`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "X-AI-ID-Request": "1" },
+              body: JSON.stringify({ secret: fragmentToken }),
+            });
+            if (response.ok) {
+              const value = (await response.json()) as { deviceToken?: string };
+              if (typeof value.deviceToken === "string" && value.deviceToken.length > 0) {
+                localStorage.setItem(PAIR_CONNECT_KEY, endpoint);
+                localStorage.setItem(PAIR_TOKEN_KEY, value.deviceToken);
+              }
+            }
+          } catch {
+            // Redemption failure leaves nothing paired — safer than a
+            // half-bound state, and the link can simply be opened again.
+          }
+        })();
       }
       params.delete("connect");
       const search = params.size ? `?${params}` : "";
@@ -56,6 +79,7 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
       // endpoint could use to freeze the tab.
       pairBootstrap = (async () => {
         try {
+          await pairingRedemption;
           const token = localStorage.getItem(PAIR_TOKEN_KEY);
           const connectEndpoint = localStorage.getItem(PAIR_CONNECT_KEY);
           if (!token || !connectEndpoint) return;
@@ -596,7 +620,7 @@ export async function invoke<T>(
     ptyChain = run.catch(() => undefined);
     return run;
   }
-  return pairBootstrap.then(() => webInvoke<T>(command, args ?? {}));
+  return pairingRedemption.then(() => pairBootstrap).then(() => webInvoke<T>(command, args ?? {}));
 }
 
 export function isTauri(): boolean {

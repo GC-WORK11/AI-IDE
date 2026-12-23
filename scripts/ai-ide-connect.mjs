@@ -38,14 +38,33 @@ if (flag("password") !== null) {
 const password = process.env.AI_ID_PASSWORD ?? randomBytes(18).toString("base64url");
 // Internet-exposed pairing needs real entropy, not memorable strings: a weak
 // key on a public tunnel is one casual guess away from a full shell on this
-// machine. Local development can override explicitly.
+// machine. Length alone is not entropy — "passwordpassword" passes a length
+// check and falls to a rule-based guess in seconds — so estimate the search
+// space from character classes and reject repeated/sequential structure.
+// Local development can override explicitly.
+async function weakForTunnel(value) {
+  // zxcvbn models real-world guessing (dictionaries, keyboard walks, dates,
+  // repeats, l33t) rather than character classes: score 4 is the strongest
+  // bucket and what a public tunnel deserves; score 3 passes with length.
+  const { ZxcvbnFactory } = await import("@zxcvbn-ts/core");
+  const common = await import("@zxcvbn-ts/language-common");
+  const estimator = new ZxcvbnFactory({
+    adjacencyGraphs: common.adjacencyGraphs,
+    dictionary: common.dictionary,
+  });
+  const result = await estimator.checkAsync(value);
+  if (result.score >= 4) return false;
+  if (result.score >= 3 && value.length >= 16) return false;
+  return true;
+}
 if (
   process.env.AI_ID_PASSWORD &&
-  password.length < 16 &&
-  process.env.AI_ID_UNSAFE_WEAK_PASSWORD !== "1"
+  process.env.AI_ID_UNSAFE_WEAK_PASSWORD !== "1" &&
+  (await weakForTunnel(password))
 ) {
-  console.error("That password is too weak for a machine reachable from the internet (16+ characters required).");
-  console.error("Use a longer one, omit AI_ID_PASSWORD for a generated key, or set AI_ID_UNSAFE_WEAK_PASSWORD=1 for local-only development.");
+  console.error("That password is too guessable for a machine reachable from the internet.");
+  console.error("Use a stronger passphrase, omit AI_ID_PASSWORD for a generated key,");
+  console.error("or set AI_ID_UNSAFE_WEAK_PASSWORD=1 for local-only development.");
   process.exit(1);
 }
 if (password.length < 12) {
@@ -95,7 +114,9 @@ async function ensureServer() {
       env: {
         ...process.env,
         AI_ID_PORT: String(port),
-        AI_ID_ACCESS_TOKEN: password,
+        // The password becomes the one-time pairing secret — never the root
+        // key, which the server generates and keeps server-local.
+        AI_ID_PAIRING_SECRET: password,
         AI_ID_DIST_DIR: join(root, "dist"),
         AI_ID_HOST_PACKAGES: join(root, "build", "host-packages"),
       },
@@ -193,7 +214,14 @@ async function main() {
       step(`tunnel unavailable (${error.message}); falling back to the local address`);
     }
   }
-  const link = `${pairingUrl}/#access=${password}`;
+  const link = `${pairingUrl}/#access=${encodeURIComponent(password)}`;
+  // The hosted canonical frontend is preferred when deployed: it loads fast
+  // worldwide and connects back through the tunnel, while the secret still
+  // never reaches the host — it stays inside the URL fragment.
+  const hostedBase = process.env.AI_ID_HOSTED_URL;
+  const hostedLink = hostedBase
+    ? `${hostedBase.replace(/\/+$/, "")}/?connect=${encodeURIComponent(pairingUrl)}#access=${encodeURIComponent(password)}`
+    : null;
 
   console.log("");
   try {
@@ -205,7 +233,14 @@ async function main() {
   }
   console.log(`\x1b[1mAI-IDE is live.\x1b[0m`);
   console.log("");
-  console.log(`  Open or scan:  \x1b[36m${link}\x1b[0m`);
+  if (hostedLink) {
+    const hostedArt = await qrcode.toString(hostedLink, { type: "terminal", small: true }).catch(() => null);
+    if (hostedArt) console.log(hostedArt);
+    console.log(`  Open or scan:  \x1b[36m${hostedLink}\x1b[0m`);
+    console.log(`  Direct link:   ${link}`);
+  } else {
+    console.log(`  Open or scan:  \x1b[36m${link}\x1b[0m`);
+  }
   console.log(`  Access key:    \x1b[1m${password}\x1b[0m`);
   console.log("");
   console.log("The link signs in automatically — the key stays inside the URL");
