@@ -1661,9 +1661,12 @@ export async function startWebServer(options: {
           // counting first would let strangers lock out the real operator.
           // AI_ID_SHARE_SECRET is the operator's deliberate multi-use share
           // credential: every friend holding it enrolls, so it never expires
-          // inside the boot and is never consumed — the operator trades the
-          // one-time guarantee for shareability explicitly, in exchange for
-          // keeping it rotatable by restarting with a new value.
+          // inside the boot and is never consumed. Honest rotation semantics:
+          // rewriting the share-secret file stops NEW enrollments only —
+          // devices already enrolled stay valid until their month expiry.
+          // Locking out existing friends means deleting device-token-digests
+          // (which signs out the operator too) — the all-devices revocation
+          // endpoint is the designed upgrade, tracked post-meeting.
           const shareSecret = bootShareSecret;
           const shareValid = shareSecret.length >= 16 && sameSecret(secret, shareSecret);
           const valid =

@@ -16,7 +16,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, chmodSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, platform, arch, tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -30,6 +30,17 @@ const invocationCwd = process.cwd();
 const shareMode = process.argv.includes("--share") || !!process.env.AI_ID_SHARE_SECRET;
 const shareSecret = process.env.AI_ID_SHARE_SECRET ??
   (shareMode ? randomBytes(18).toString("base64url") : null);
+if (shareSecret) {
+  // File-based, matching the server's own read: every launcher path — this
+  // connect run, a watchdog resurrection, a manual restart — serves the same
+  // enrollments instead of diverging on who had which environment.
+  try {
+    mkdirSync(join(homedir(), ".ai-id"), { recursive: true, mode: 0o700 });
+    writeFileSync(join(homedir(), ".ai-id", "share-secret"), shareSecret + "\n", { mode: 0o600 });
+  } catch {
+    console.error("warning: could not persist ~/.ai-id/share-secret — restarts may lose share mode");
+  }
+}
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -354,7 +365,7 @@ async function main() {
   // fast worldwide static shell whose operator keeps it in lockstep.
   const hostedBase = process.env.AI_ID_HOSTED_URL ?? null;
   const hostedLink = hostedBase
-    ? `${hostedBase.replace(/\/+$/, "")}/?connect=${encodeURIComponent(pairingUrl)}#access=${encodeURIComponent(password)}`
+    ? `${hostedBase.replace(/\/+$/, "")}/?connect=${encodeURIComponent(pairingUrl)}#access=${encodeURIComponent(printable)}`
     : null;
 
   console.log("");
