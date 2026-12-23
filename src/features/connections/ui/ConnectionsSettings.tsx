@@ -33,6 +33,14 @@ function pairedBrowserEndpoint(): string | null {
       const pair = JSON.parse(raw) as { endpoint?: unknown };
       if (typeof pair.endpoint === "string" && pair.endpoint) return pair.endpoint;
     }
+    // Same-origin cookie sessions carry no pair document — the inline login
+    // flow redeems into the HttpOnly cookie before the bundle ever loads.
+    // The server marks their index.html at serve time; the marker is a
+    // runtime global, not storage, so it dies with the session instead of
+    // outliving the cookie it describes.
+    if ((window as unknown as { __AI_ID_SAME_ORIGIN__?: number }).__AI_ID_SAME_ORIGIN__) {
+      return window.location.origin;
+    }
     return null;
   } catch {
     return null;

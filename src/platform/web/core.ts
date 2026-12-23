@@ -705,8 +705,10 @@ async function flushWebInvokes(): Promise<void> {
 // as a plain host path, or every spawn fails on a nonexistent directory.
 function hostPathForPty(path: unknown): unknown {
   if (typeof path !== "string" || !path.startsWith("remote://")) return path;
-  const pair = readPair();
-  if (!pair) return path;
+  // Translation must not gate on a stored pair document: same-origin cookie
+  // sessions carry none, and a remote:// cwd passed through untranslated is a
+  // nonexistent path — the terminal dies on exactly the default fresh-user
+  // journey. The prefix itself is the entire signal either way.
   const rest = path.slice("remote://".length);
   const slash = rest.indexOf("/");
   if (slash <= 0) return path;

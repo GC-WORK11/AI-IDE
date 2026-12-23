@@ -24,7 +24,7 @@ if (typeof WebSocket !== "undefined") {
       const paired = pairToken();
       // Cross-origin without a credential can never mint: the 401 noise at
       // every boot before pairing lands is pure console litter.
-      if (!paired && new URL(apiUrl("/web/events-ticket")).origin !== window.location.origin) {
+      if (!paired && new URL(apiUrl("/web/events-ticket"), window.location.origin).origin !== window.location.origin) {
         return null;
       }
       if (paired) headers.Authorization = `Bearer ${paired}`;

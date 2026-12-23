@@ -841,6 +841,7 @@ async function serveStatic(
   response: ServerResponse,
   root: string,
   bootstrap: WebBootstrap,
+  sameOriginAuthed = false,
 ): Promise<void> {
   const url = new URL(request.url ?? "/", "http://local");
   let pathname: string;
@@ -898,12 +899,18 @@ async function serveStatic(
     return;
   }
   if (file.endsWith("index.html")) {
-    const cacheKey = `${file}:${info.mtimeMs}:${JSON.stringify(bootstrap)}`;
+    // Cookie-authenticated same-origin sessions get a runtime marker the
+    // client uses to render their revocation path; the pair document does
+    // not exist for them because the inline login flow redeems into the
+    // HttpOnly cookie without ever loading the app bundle. The flag joins
+    // the cache key so the two variants never mix.
+    const cacheKey = `${file}:${info.mtimeMs}:${JSON.stringify(bootstrap)}:${sameOriginAuthed ? "1" : "0"}`;
     let cached = indexHtmlCache.get(file);
     if (cached?.key !== cacheKey) {
+      const marker = sameOriginAuthed ? `<script>window.__AI_ID_SAME_ORIGIN__=1</script>` : "";
       const html = (await readFile(file, "utf8")).replace(
         "</head>",
-        `<script>window.__AI_ID_BOOTSTRAP__=${JSON.stringify(bootstrap).replace(/</g, "\u003c")}</script></head>`,
+        `<script>window.__AI_ID_BOOTSTRAP__=${JSON.stringify(bootstrap).replace(/</g, "\u003c")}</script>${marker}</head>`,
       );
       const body = Buffer.from(html);
       cached = {
@@ -1870,7 +1877,8 @@ export async function startWebServer(options: {
           response.writeHead(405).end();
           return;
         }
-        await serveStatic(request, response, distDir, bootstrap);
+        const cookieToken = cookies(request).get(COOKIE) ?? "";
+        await serveStatic(request, response, distDir, bootstrap, cookieToken.length > 0 && isDeviceToken(cookieToken));
       } catch (error) {
         if (!response.headersSent)
           sendJson(response, 500, { error: error instanceof Error ? error.message : String(error) });
