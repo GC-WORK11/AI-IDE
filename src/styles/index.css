@@ -4579,3 +4579,25 @@ html.ai-id-web .mobile-drawer-scrim.visible {
     cursor: pointer;
   }
 }
+
+/* ==========================================================================
+   Minimal product surface — the AI-IDE feeling is editor + tabs + composer.
+   Advanced power surfaces (Inbox, Notes, Automations, the agents promo card)
+   are hidden from the default chrome. Purely visual: no behavior changes.
+   ========================================================================== */
+html.ai-id-web aside button[aria-label="Notes"],
+html.ai-id-web aside button[aria-label="Automations"],
+html.ai-id-web aside button[aria-label^="Inbox"] {
+  display: none;
+}
+
+/* The agents promo card is onboarding-grade clutter once the product is in use. */
+html.ai-id-web aside [class*="mono-intro"],
+html.ai-id-web aside [data-mono-intro] {
+  display: none;
+}
+
+/* The layout upsell toast is noise for every user, not just phones. */
+html.ai-id-web section[aria-label="Try the Focused layout"] {
+  display: none;
+}
