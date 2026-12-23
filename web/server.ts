@@ -1067,7 +1067,9 @@ export async function startWebServer(options: {
   // before its success answer leaves the server.
   let deviceLedgerWrite: Promise<void> = Promise.resolve();
   const persistDeviceTokens = () => {
-    deviceLedgerWrite = deviceLedgerWrite.then(async () => {
+    // Chain from the recovered tail: one failed write must not poison every
+    // later write, and the caller's await still sees ITS OWN failure.
+    deviceLedgerWrite = deviceLedgerWrite.catch(() => undefined).then(async () => {
       const lines = [...deviceTokens.entries()].map(([digest, entry]) => `${digest} ${entry.createdAt}`);
       const staging = `${deviceLedgerPath}.tmp`;
       await writeFile(staging, lines.join("\n") + (lines.length ? "\n" : ""), { encoding: "utf8", mode: 0o600 });
@@ -1642,7 +1644,15 @@ export async function startWebServer(options: {
           // redemption only flips the in-memory flag for this boot.
           const deviceToken = randomBytes(24).toString("base64url");
           deviceTokens.set(deviceTokenDigest(deviceToken), { createdAt: Date.now() });
-          await persistDeviceTokens().catch(() => undefined);
+          try {
+            await persistDeviceTokens();
+          } catch {
+            // A credential sold as restart-durable but never written is worse
+            // than a failed redemption the operator simply retries.
+            deviceTokens.delete(deviceTokenDigest(deviceToken));
+            sendJson(response, 500, { error: "Device credential ledger unavailable" });
+            return;
+          }
           sendJson(response, 200, { deviceToken });
           return;
         }
@@ -1694,11 +1704,15 @@ export async function startWebServer(options: {
           // cannot.
           const presented =
             request.headers.authorization?.match(/^Bearer (.+)$/)?.[1] ?? cookies(request).get(COOKIE) ?? "";
+          let logoutDurable = true;
           if (presented && deviceTokens.delete(deviceTokenDigest(presented))) {
-            await persistDeviceTokens().catch(() => undefined);
+            // The in-memory delete stands either way — the credential is dead
+            // this boot — but a lost write means a restart resurrects it, and
+            // the caller must know instead of believing a durable revocation.
+            logoutDurable = await persistDeviceTokens().then(() => true, () => false);
             closeEventClients();
           }
-          response.writeHead(204, {
+          response.writeHead(logoutDurable ? 204 : 500, {
             "Set-Cookie": `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`,
           });
           response.end();
@@ -1710,11 +1724,12 @@ export async function startWebServer(options: {
           // from the laptop that is still paired.
           const input = await readBody(request).catch(() => ({}));
           const target = typeof input.deviceToken === "string" ? input.deviceToken : "";
+          let revokeDurable = true;
           if (target && deviceTokens.delete(deviceTokenDigest(target))) {
-            await persistDeviceTokens().catch(() => undefined);
+            revokeDurable = await persistDeviceTokens().then(() => true, () => false);
             closeEventClients();
           }
-          response.writeHead(204);
+          response.writeHead(revokeDurable ? 204 : 500);
           response.end();
           return;
         }

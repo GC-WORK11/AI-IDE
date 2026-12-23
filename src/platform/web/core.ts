@@ -765,19 +765,24 @@ export async function unpairCurrentDevice(): Promise<void> {
   // otherwise hang the request forever and hold the local credential hostage
   // precisely while the user is trying to drop it. Local state clears now;
   // the server-side token dies when the call lands, or with the server.
-  if (pair) {
-    const controller = new AbortController();
-    setTimeout(() => controller.abort(), 3_000);
-    void fetch(`${pair.endpoint}/web/logout`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${pair.token}`, "X-AI-ID-Request": "1" },
-      signal: controller.signal,
-      // keepalive lets the revocation outlive the page unload that sign-out
-      // navigation triggers; without it the browser cancels the request
-      // mid-flight and the device token stays valid server-side.
-      keepalive: true,
-    }).catch(() => undefined);
-  }
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), 3_000);
+  // Same-origin always gets a logout attempt even without a stored pair: a
+  // cookie-only session (or a partially cleared one) must still kill the
+  // server-side device, or "sign out" is cosmetic. Cross-origin needs the
+  // stored bearer; without it there is nothing the server would accept.
+  const target = pair?.endpoint ?? window.location.origin;
+  const headers: Record<string, string> = { "X-AI-ID-Request": "1" };
+  if (pair) headers.authorization = `Bearer ${pair.token}`;
+  void fetch(`${target}/web/logout`, {
+    method: "POST",
+    headers,
+    signal: controller.signal,
+    // keepalive lets the revocation outlive the page unload that sign-out
+    // navigation triggers; without it the browser cancels the request
+    // mid-flight and the device token stays valid server-side.
+    keepalive: true,
+  }).catch(() => undefined);
   clearPair();
 }
 

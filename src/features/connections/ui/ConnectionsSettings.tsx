@@ -29,9 +29,11 @@ function pairedBrowserEndpoint(): string | null {
     // the legacy split keys are deleted on migration. A stored endpoint
     // without a matching token is not a pairing and must not render the row.
     const raw = window.localStorage.getItem("ai-id.pair");
-    if (!raw) return null;
-    const pair = JSON.parse(raw) as { endpoint?: unknown };
-    return typeof pair.endpoint === "string" && pair.endpoint ? pair.endpoint : null;
+    if (raw) {
+      const pair = JSON.parse(raw) as { endpoint?: unknown };
+      if (typeof pair.endpoint === "string" && pair.endpoint) return pair.endpoint;
+    }
+    return null;
   } catch {
     return null;
   }
