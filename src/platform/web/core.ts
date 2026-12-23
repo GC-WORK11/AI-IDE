@@ -91,6 +91,11 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
               delete value.name;
               delete value.version;
               (window as { __AI_ID_BOOTSTRAP__?: unknown }).__AI_ID_BOOTSTRAP__ = value;
+              // The project rail seeds from this bootstrap whenever it reads,
+              // but nothing knows to read again unless the change event
+              // fires — the server-injected path never needed one because the
+              // value existed before the first render.
+              window.dispatchEvent(new Event("monocode:remote-projects-changed"));
             }
           } finally {
             clearTimeout(timeout);

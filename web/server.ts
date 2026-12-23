@@ -1520,9 +1520,26 @@ export async function startWebServer(options: {
           return;
         }
         if (url.pathname === "/web/logout" && request.method === "POST") {
+          // Signing out revokes the device credential itself, not merely the
+          // browser cookie: a lost or retired device's bearer token dies here
+          // instead of living on until restart or expiry.
+          const presented =
+            request.headers.authorization?.match(/^Bearer (.+)$/)?.[1] ?? cookies(request).get(COOKIE) ?? "";
+          if (presented) deviceTokens.delete(deviceTokenDigest(presented));
           response.writeHead(204, {
             "Set-Cookie": `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`,
           });
+          response.end();
+          return;
+        }
+        if (url.pathname === "/web/device/revoke" && request.method === "POST") {
+          // Explicit revocation of any device token, authenticated by the
+          // presenting credential or any valid one — retiring a lost phone
+          // from the laptop that is still paired.
+          const input = await readBody(request).catch(() => ({}));
+          const target = typeof input.deviceToken === "string" ? input.deviceToken : "";
+          if (target) deviceTokens.delete(deviceTokenDigest(target));
+          response.writeHead(204);
           response.end();
           return;
         }
