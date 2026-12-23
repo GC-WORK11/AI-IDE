@@ -676,11 +676,27 @@ async function postWebInvoke<T>(
   };
   const paired = pairToken();
   if (paired) headers.Authorization = `Bearer ${paired}`;
-  const response = await fetch(apiUrl(path), {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body),
-  });
+  // A stalled tunnel or dying server must surface as an error, not a
+  // forever-spinning composer or terminal: 30s is generous for loopback
+  // and still finite for the worst cellular path.
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30_000);
+  let response: Response;
+  try {
+    response = await fetch(apiUrl(path), {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw new Error("AI-IDE server did not answer within 30s — the machine may be unreachable");
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
   const value = (await response.json().catch(() => ({}))) as WebInvokeResult<T>;
   if (!response.ok || value.error) {
     throw new Error(value.error ?? `AI-IDE server returned HTTP ${response.status}`);
