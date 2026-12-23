@@ -22,6 +22,9 @@ import { homedir, platform, arch, tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// .cmd shims on Windows need the explicit extension to spawn reliably.
+const npmCommand = platform() === "win32" ? "npm.cmd" : "npm";
+
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
 const flag = (name) => {
@@ -84,11 +87,11 @@ function ensureBuilt() {
   if (distOk && serverOk) return;
   if (!existsSync(join(root, "node_modules"))) {
     step("installing dependencies (first run only)…");
-    const install = spawnSync("npm", ["install", "--no-audit", "--no-fund"], { cwd: root, stdio: "inherit" });
+    const install = spawnSync(npmCommand, ["install", "--no-audit", "--no-fund"], { cwd: root, stdio: "inherit" });
     if (install.status !== 0) process.exit(install.status ?? 1);
   }
   step("building AI-IDE (first run only)…");
-  const build = spawnSync("npm", ["run", "web:build"], { cwd: root, stdio: "inherit" });
+  const build = spawnSync(npmCommand, ["run", "web:build"], { cwd: root, stdio: "inherit" });
   if (build.status !== 0) process.exit(build.status ?? 1);
 }
 

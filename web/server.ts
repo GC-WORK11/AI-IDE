@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { WebSocketServer } from "ws";
 import { createReadStream } from "node:fs";
-import { appendFile, mkdir, readFile, realpath, rm, stat } from "node:fs/promises";
+import { appendFile, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
@@ -1044,11 +1044,30 @@ export async function startWebServer(options: {
   await connections.upsert(self);
   const access = await accessToken(dataDir);
   let pairing = await mintPairingSecret(dataDir, process.env.AI_ID_PAIRING_SECRET || undefined);
-  /** Device tokens are memory-only and per server instance: a restart revokes
-   * every paired device, which then re-pairs explicitly, and two servers in
-   * one process never accept each other's credentials. Only each token's
-   * SHA-256 is held, so memory disclosure never yields one. */
+  /** Only each token's SHA-256 is ever held — memory or disk disclosure never
+   * yields a usable credential. The digests persist across restarts: forcing
+   * every paired browser to re-pair after a routine restart strands users who
+   * have no console access to the machine, which is the normal case for a
+   * self-hosted remote box. Revocation stays explicit through /web/logout. */
   const deviceTokens = new Map<string, { createdAt: number }>();
+  const deviceLedgerPath = join(dataDir, "device-token-digests");
+  try {
+    const persisted = await readFile(deviceLedgerPath, "utf8");
+    for (const line of persisted.split("\n")) {
+      const [digest, created] = line.trim().split(" ");
+      if (digest && /^[0-9a-f]{64}$/.test(digest)) {
+        deviceTokens.set(digest, { createdAt: Number(created) || Date.now() });
+      }
+    }
+  } catch {
+    // First boot — no devices paired yet.
+  }
+  const persistDeviceTokens = async () => {
+    const lines = [...deviceTokens.entries()].map(([digest, entry]) => `${digest} ${entry.createdAt}`);
+    const staging = `${deviceLedgerPath}.tmp`;
+    await writeFile(staging, lines.join("\n") + (lines.length ? "\n" : ""), { encoding: "utf8", mode: 0o600 });
+    await rename(staging, deviceLedgerPath);
+  };
   const secureCookies = process.env.AI_ID_SECURE_COOKIES === "1" || process.env.AI_ID_TRUSTED_TLS_PROXY === "1";
   // Per-request TLS detection: behind a tunnel or reverse proxy the scheme
   // arrives in forwarding headers even when the socket itself is plaintext.
@@ -1146,6 +1165,7 @@ export async function startWebServer(options: {
     // scan away. Expired entries are dropped as they are seen.
     if (entry.createdAt + DEVICE_TOKEN_MAX_AGE_MS <= Date.now()) {
       deviceTokens.delete(deviceTokenDigest(token));
+      void persistDeviceTokens().catch(() => undefined);
       return false;
     }
     return true;
@@ -1613,6 +1633,7 @@ export async function startWebServer(options: {
           // redemption only flips the in-memory flag for this boot.
           const deviceToken = randomBytes(24).toString("base64url");
           deviceTokens.set(deviceTokenDigest(deviceToken), { createdAt: Date.now() });
+          void persistDeviceTokens().catch(() => undefined);
           sendJson(response, 200, { deviceToken });
           return;
         }
@@ -1664,7 +1685,10 @@ export async function startWebServer(options: {
           // cannot.
           const presented =
             request.headers.authorization?.match(/^Bearer (.+)$/)?.[1] ?? cookies(request).get(COOKIE) ?? "";
-          if (presented && deviceTokens.delete(deviceTokenDigest(presented))) closeEventClients();
+          if (presented && deviceTokens.delete(deviceTokenDigest(presented))) {
+            void persistDeviceTokens().catch(() => undefined);
+            closeEventClients();
+          }
           response.writeHead(204, {
             "Set-Cookie": `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`,
           });
