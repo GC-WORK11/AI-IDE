@@ -95,40 +95,43 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
           }
         })();
       }
-      pairBootstrap = (async () => {
-        try {
-          await pairingRedemption;
-          const token = localStorage.getItem(PAIR_TOKEN_KEY);
-          const connectEndpoint = localStorage.getItem(PAIR_CONNECT_KEY);
-          if (!token || !connectEndpoint) return;
-          const controller = new AbortController();
-          const timeout = setTimeout(() => controller.abort(), 4_000);
-          try {
-            const response = await fetch(`${connectEndpoint}/web/bootstrap`, {
-              headers: { Authorization: `Bearer ${token}` },
-              signal: controller.signal,
-            });
-            if (response.ok) {
-              const value = (await response.json()) as Record<string, unknown>;
-              delete value.name;
-              delete value.version;
-              (window as { __AI_ID_BOOTSTRAP__?: unknown }).__AI_ID_BOOTSTRAP__ = value;
-              // The project rail seeds from this bootstrap whenever it reads,
-              // but nothing knows to read again unless the change event
-              // fires — the server-injected path never needed one because the
-              // value existed before the first render.
-              window.dispatchEvent(new Event("monocode:remote-projects-changed"));
-              window.dispatchEvent(new Event("monocode:remote-machines"));
-            }
-          } finally {
-            clearTimeout(timeout);
-          }
-        } catch {
-          // Without the bootstrap the app still boots; it simply has no
-          // launch project, like a fresh server with nothing to open.
-        }
-      })();
+
     }
+  // The bootstrap refresh runs whenever a pairing exists — fresh link or
+  // plain reload alike — because nothing else seeds the launch project.
+    pairBootstrap = (async () => {
+      try {
+        await pairingRedemption;
+        const token = localStorage.getItem(PAIR_TOKEN_KEY);
+        const connectEndpoint = localStorage.getItem(PAIR_CONNECT_KEY);
+        if (!token || !connectEndpoint) return;
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 4_000);
+        try {
+          const response = await fetch(`${connectEndpoint}/web/bootstrap`, {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: controller.signal,
+          });
+          if (response.ok) {
+            const value = (await response.json()) as Record<string, unknown>;
+            delete value.name;
+            delete value.version;
+            (window as { __AI_ID_BOOTSTRAP__?: unknown }).__AI_ID_BOOTSTRAP__ = value;
+            // The project rail seeds from this bootstrap whenever it reads,
+            // but nothing knows to read again unless the change event
+            // fires — the server-injected path never needed one because the
+            // value existed before the first render.
+            window.dispatchEvent(new Event("monocode:remote-projects-changed"));
+            window.dispatchEvent(new Event("monocode:remote-machines"));
+          }
+        } finally {
+          clearTimeout(timeout);
+        }
+      } catch {
+        // Without the bootstrap the app still boots; it simply has no
+        // launch project, like a fresh server with nothing to open.
+      }
+    })();
   } catch {
     // Pairing is best-effort; the plain same-origin flow always remains.
   }
