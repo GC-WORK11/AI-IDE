@@ -137,6 +137,11 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
               }).catch(() => undefined);
             }
             writePair(endpoint, value.deviceToken);
+            // The event stream is still open against the machine we just
+            // left: until it closes, that machine keeps feeding the UI. The
+            // listener in the events layer tears it down and reconnects
+            // against the new endpoint immediately.
+            window.dispatchEvent(new Event("monocode:pairing-changed"));
             // Machine and project lists loaded at startup raced the async
             // redemption and cached empty or failed results: now that a
             // credential exists, both must read again.
@@ -715,6 +720,7 @@ export async function unpairCurrentDevice(): Promise<void> {
 
 if (typeof window !== "undefined") {
   window.addEventListener("monocode:unpair", () => {
+    window.dispatchEvent(new Event("monocode:pairing-changed"));
     void unpairCurrentDevice().finally(() => window.location.assign("/"));
   });
 }

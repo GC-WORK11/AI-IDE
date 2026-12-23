@@ -38,8 +38,39 @@ if (typeof WebSocket !== "undefined") {
 
   let socket: WebSocket | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  // Pairing swaps which machine this stream belongs to. The old socket must
+  // die at once — otherwise the machine we just left keeps streaming spoofed
+  // terminal/project state into the UI. The generation guard stops the
+  // retired socket's own close handler from resurrecting a connection, and
+  // the reconnect below mints a fresh ticket against the new endpoint.
+  let generation = 0;
+  const retireSocket = () => {
+    generation += 1;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    const retiring = socket;
+    socket = null;
+    if (retiring) {
+      retiring.onmessage = null;
+      retiring.onclose = null;
+      retiring.onerror = null;
+      try {
+        retiring.close();
+      } catch {
+        /* already closed */
+      }
+    }
+  };
+  window.addEventListener("monocode:pairing-changed", () => {
+    retireSocket();
+    reconnectTimer = setTimeout(connect, 250);
+  });
   const connect = async () => {
+    const mine = generation;
     const ticket = await mintTicket();
+    if (mine !== generation) return;
     if (!ticket) {
       reconnectTimer = setTimeout(connect, 2_000);
       return;
@@ -53,6 +84,7 @@ if (typeof WebSocket !== "undefined") {
       return;
     }
     socket.onmessage = (message) => {
+      if (mine !== generation) return;
       try {
         const value = JSON.parse(String(message.data)) as { event?: string; payload?: unknown };
         if (typeof value.event === "string") {
@@ -63,6 +95,7 @@ if (typeof WebSocket !== "undefined") {
       }
     };
     socket.onclose = () => {
+      if (mine !== generation) return;
       socket = null;
       if (reconnectTimer) clearTimeout(reconnectTimer);
       reconnectTimer = setTimeout(connect, 1_000);
