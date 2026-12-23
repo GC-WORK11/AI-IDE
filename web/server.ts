@@ -1027,7 +1027,19 @@ export async function startWebServer(options: {
     await host.backend.listen(event, ({ payload }) => broadcastEvent(event, payload));
   }
 
-  const isDeviceToken = (token: string) => deviceTokens.has(deviceTokenDigest(token));
+  const DEVICE_TOKEN_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+  const isDeviceToken = (token: string) => {
+    const entry = deviceTokens.get(deviceTokenDigest(token));
+    if (!entry) return false;
+    // Device credentials age out on their own rather than only at restart:
+    // a month is generous for one operator's devices, and re-pairing is a
+    // scan away. Expired entries are dropped as they are seen.
+    if (entry.createdAt + DEVICE_TOKEN_MAX_AGE_MS <= Date.now()) {
+      deviceTokens.delete(deviceTokenDigest(token));
+      return false;
+    }
+    return true;
+  };
   const authorized = (request: IncomingMessage) => {
     const bearer = request.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
     if (bearer) {

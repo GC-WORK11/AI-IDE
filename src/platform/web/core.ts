@@ -15,11 +15,10 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
     const fragmentTokenRaw = /(?:^|[#&])access=([^&]+)/.exec(window.location.hash)?.[1];
     const fragmentToken = fragmentTokenRaw ? decodeURIComponent(fragmentTokenRaw) : undefined;
     if (connect) {
-      // Endpoint and key bind atomically: a link pointing at a different
-      // machine replaces both or neither, so a key is never sent anywhere
-      // the link that carried it did not name.
-      localStorage.removeItem(PAIR_CONNECT_KEY);
-      localStorage.removeItem(PAIR_TOKEN_KEY);
+      // Endpoint and key bind atomically — but nothing existing is destroyed
+      // up front: a dead or malformed link must never take a working pairing
+      // down with it. The new secret redeems first, the operator confirms a
+      // host change explicitly, and only then does the stored pair replace.
       let endpoint: string | null = null;
       try {
         const parsed = new URL(connect);
@@ -37,10 +36,6 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
         endpoint = null;
       }
       if (fragmentToken && endpoint) {
-        // The fragment secret is pairing material, not a credential: it is
-        // redeemed exactly once against the machine for a device token, and
-        // only that device token is stored or ever sent anywhere. The secret
-        // itself never touches storage, another request, or the address bar.
         pairingRedemption = (async () => {
           try {
             const response = await fetch(`${endpoint}/web/pair/redeem`, {
@@ -48,35 +43,36 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
               headers: { "Content-Type": "application/json", "X-AI-ID-Request": "1" },
               body: JSON.stringify({ secret: fragmentToken }),
             });
-            if (response.ok) {
-              const value = (await response.json()) as { deviceToken?: string };
-              if (typeof value.deviceToken === "string" && value.deviceToken.length > 0) {
-                localStorage.setItem(PAIR_CONNECT_KEY, endpoint);
-                localStorage.setItem(PAIR_TOKEN_KEY, value.deviceToken);
+            if (!response.ok) return;
+            const value = (await response.json()) as { deviceToken?: string };
+            if (typeof value.deviceToken !== "string" || value.deviceToken.length === 0) return;
+            const previousEndpoint = localStorage.getItem(PAIR_CONNECT_KEY);
+            if (previousEndpoint && previousEndpoint !== endpoint) {
+              let previousHost = previousEndpoint;
+              let nextHost = endpoint;
+              try {
+                previousHost = new URL(previousEndpoint).host;
+                nextHost = new URL(endpoint).host;
+              } catch {
+                // keep raw values
               }
+              // A retarget replaces which machine this browser drives: it
+              // must never happen silently, or a crafted link would turn the
+              // trusted UI into a phishing shell on somebody else's machine.
+              const approved = window.confirm(
+                `Connect to a different machine?\n\nCurrently paired: ${previousHost}\nNew machine: ${nextHost}\n\nOnly continue if you opened this link yourself.`,
+              );
+              if (!approved) return;
             }
+            localStorage.setItem(PAIR_CONNECT_KEY, endpoint);
+            localStorage.setItem(PAIR_TOKEN_KEY, value.deviceToken);
           } catch {
-            // Redemption failure leaves nothing paired — safer than a
-            // half-bound state, and the link can simply be opened again.
+            // Redemption failure leaves everything exactly as it was — the
+            // existing pairing survives untouched and the link can be
+            // opened again.
           }
         })();
       }
-      params.delete("connect");
-      const search = params.size ? `?${params}` : "";
-      history.replaceState(null, "", window.location.pathname + search);
-      // Same-origin builds receive the launch bootstrap inline in index.html;
-      // a statically hosted build must fetch it from the paired machine before
-      // any feature code reads window.__AI_ID_BOOTSTRAP__. This is one small
-      // JSON document fetched exactly once per page load, so the boot uses a
-      // synchronous request here for the same determinism the inline script
-      // gives the same-origin flow — module evaluation cannot continue until
-      // the bootstrap exists, which is precisely the invariant the inline
-      // variant provides.
-      // The bootstrap is fetched asynchronously with a hard timeout; feature
-      // code reads it after the first invoke round-trip at the earliest, and
-      // every invoke waits for this read to settle first, so ordering stays
-      // deterministic without a synchronous request that a dead or hostile
-      // endpoint could use to freeze the tab.
       pairBootstrap = (async () => {
         try {
           await pairingRedemption;
