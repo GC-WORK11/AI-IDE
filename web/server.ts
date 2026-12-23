@@ -324,6 +324,7 @@ if(pairSecret){
   // A tunnel hiccup exactly here used to burn the one-shot secret while the
   // browser kept nothing. Reuse an existing same-origin pair first, and write
   // the new credential the instant redeem answers — before anything else can fail.
+  const safeNext=()=>{const raw=new URLSearchParams(location.search).get('next')||'/';const dest=new URL(raw,location.origin);return dest.origin===location.origin?raw:'/'};
   const existing=(()=>{try{const ep=JSON.parse(localStorage.getItem('ai-id.pair')||'null');return ep&&ep.endpoint===location.origin?ep.token:null}catch{return null}})();
   if(existing){
     const reuse=await fetch('/web/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:existing})});
@@ -340,7 +341,7 @@ if(pairSecret){
     }else document.querySelector('.error').textContent='This pairing link did not match a running server.';
   }catch{document.querySelector('.error').textContent='This pairing link did not match a running server.'}
 }
-if(location.search.includes('bad'))document.querySelector('.error').textContent='That access key did not match.';const safeNext=()=>{const raw=new URLSearchParams(location.search).get('next')||'/';const dest=new URL(raw,location.origin);return dest.origin===location.origin?raw:'/'};
+if(location.search.includes('bad'))document.querySelector('.error').textContent='That access key did not match.';
 document.getElementById('local').addEventListener('click',async()=>{const r=await fetch('/web/login-local',{method:'POST'});if(r.ok)location.href=safeNext();else document.querySelector('.error').textContent='Local one-click sign-in is unavailable here; use the access key.'});document.querySelector('form').addEventListener('submit',async(e)=>{e.preventDefault();const token=new FormData(e.target).get('token');const r=await fetch('/web/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token})});location.href=r.ok?safeNext():'/login?bad=1'})})()</script></form></body></html>`;
 
 type WebBootstrap = {
