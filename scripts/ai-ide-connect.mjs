@@ -307,7 +307,10 @@ async function main() {
     for (let attempt = 0; attempt < 30; attempt++) {
       try {
         const probe = await fetch(`https://${host}/login`, { redirect: "manual" });
-        if (probe.status > 0) {
+        // Cloudflare answers 530/1033 for a tunnel whose edge has not
+        // propagated yet — any 5xx is still a dead edge, only a real
+        // backend response means the scan will land on the app.
+        if (probe.status > 0 && probe.status < 500) {
           ready = true;
           break;
         }
