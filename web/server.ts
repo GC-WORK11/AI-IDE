@@ -1061,7 +1061,19 @@ export async function startWebServer(options: {
   };
   await connections.upsert(self);
   const access = await accessToken(dataDir);
-  const bootShareSecret = process.env.AI_ID_SHARE_SECRET ?? "";
+  // The share credential lives in a root-only file, not the environment:
+  // every launcher path — connect, watchdog, manual — then serves the same
+  // enrollments with zero coordination, rotation is rewrite-and-restart,
+  // and the secret never appears in any process environment. An operator
+  // env var still wins for deliberate one-off overrides.
+  let bootShareSecret = process.env.AI_ID_SHARE_SECRET ?? "";
+  if (!bootShareSecret) {
+    try {
+      bootShareSecret = (await readFile(join(dataDir, "share-secret"), "utf8")).trim();
+    } catch {
+      bootShareSecret = "";
+    }
+  }
   let pairing = await mintPairingSecret(dataDir, process.env.AI_ID_PAIRING_SECRET || undefined);
   // Machine-control secrets are read once at boot and then dropped from the
   // process environment: anything that can inspect or inherit the server env
