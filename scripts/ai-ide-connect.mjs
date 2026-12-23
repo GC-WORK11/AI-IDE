@@ -163,6 +163,9 @@ async function ensureServer() {
         // The password becomes the one-time pairing secret — never the root
         // key, which the server generates and keeps server-local.
         AI_ID_PAIRING_SECRET: password,
+        // Same-origin pairing authenticates with a cookie; without Secure it
+        // rides the plaintext first-hop before the edge redirect.
+        AI_ID_SECURE_COOKIES: "1",
         AI_ID_DIST_DIR: join(root, "dist"),
         AI_ID_HOST_PACKAGES: join(root, "build", "host-packages"),
       },
