@@ -25,7 +25,13 @@ const button =
 // sign-out row therefore never renders.
 function pairedBrowserEndpoint(): string | null {
   try {
-    return window.localStorage.getItem("ai-id.pair.connect");
+    // The atomic pair document is the only key that survives pairing today;
+    // the legacy split keys are deleted on migration. A stored endpoint
+    // without a matching token is not a pairing and must not render the row.
+    const raw = window.localStorage.getItem("ai-id.pair");
+    if (!raw) return null;
+    const pair = JSON.parse(raw) as { endpoint?: unknown };
+    return typeof pair.endpoint === "string" && pair.endpoint ? pair.endpoint : null;
   } catch {
     return null;
   }
