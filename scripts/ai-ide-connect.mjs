@@ -172,6 +172,10 @@ async function ensureServer() {
         // The password becomes the one-time pairing secret — never the root
         // key, which the server generates and keeps server-local.
         AI_ID_PAIRING_SECRET: password,
+        // An operator-provided share secret makes every printed link multi-use:
+        // every friend enrolls from the same QR instead of the first scan
+        // consuming the only enrollment.
+        ...(process.env.AI_ID_SHARE_SECRET ? { AI_ID_SHARE_SECRET: process.env.AI_ID_SHARE_SECRET } : {}),
         // Same-origin pairing authenticates with a cookie; without Secure it
         // rides the plaintext first-hop before the edge redirect.
         AI_ID_SECURE_COOKIES: "1",
@@ -330,7 +334,8 @@ async function main() {
     }
     if (!ready) step("the tunnel is slow to propagate; the link may need a retry in a few seconds");
   }
-  const link = `${pairingUrl}/#access=${encodeURIComponent(password)}`;
+  const printable = process.env.AI_ID_SHARE_SECRET ?? password;
+  const link = `${pairingUrl}/#access=${encodeURIComponent(printable)}`;
   // The primary link is same-origin: the machine server itself serves the
   // shell, so the client and server can never skew — a hosted shell that
   // lags the server build has repeatedly shipped stale pairing logic to

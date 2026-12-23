@@ -112,10 +112,25 @@ export class PtyManager {
     if (this.terminals.has(id)) return;
     const python = resolvePython()!;
     const helper = await this.helper();
+    // Terminal shells must not inherit the server process environment:
+    // anyone with pairing access can run `env`, so the root token, pairing
+    // material, and the share credential would all be one command away.
+    // Provider keys stay — interactive CLI use needs them — but every
+    // machine-control secret is scrubbed without exception.
+    const shellEnv = { ...process.env };
+    for (const key of [
+      "AI_ID_ACCESS_TOKEN",
+      "AIID_ACCESS_TOKEN",
+      "AI_ID_PAIRING_SECRET",
+      "AI_ID_SHARE_SECRET",
+      "AI_ID_PASSWORD",
+    ]) {
+      delete shellEnv[key];
+    }
     const child = spawn(
       python,
       [helper, String(Math.max(1, cols | 0)), String(Math.max(1, rows | 0)), cwd || "/"],
-      { stdio: ["pipe", "pipe", "pipe"], detached: true },
+      { stdio: ["pipe", "pipe", "pipe"], detached: true, env: shellEnv },
     );
     const entry: PtyEntry = { child, exited: false, stderrTail: "", fgWaiters: [] };
     this.terminals.set(id, entry);

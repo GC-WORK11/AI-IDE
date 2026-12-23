@@ -1061,7 +1061,14 @@ export async function startWebServer(options: {
   };
   await connections.upsert(self);
   const access = await accessToken(dataDir);
+  const bootShareSecret = process.env.AI_ID_SHARE_SECRET ?? "";
   let pairing = await mintPairingSecret(dataDir, process.env.AI_ID_PAIRING_SECRET || undefined);
+  // Machine-control secrets are read once at boot and then dropped from the
+  // process environment: anything that can inspect or inherit the server env
+  // later — crash dumps, /proc, debugging hooks — must not find live
+  // enrollment material in it.
+  delete process.env.AI_ID_PAIRING_SECRET;
+  delete process.env.AI_ID_SHARE_SECRET;
   /** Only each token's SHA-256 is ever held — memory or disk disclosure never
    * yields a usable credential. The digests persist across restarts: forcing
    * every paired browser to re-pair after a routine restart strands users who
@@ -1640,11 +1647,19 @@ export async function startWebServer(options: {
           // twelve-minute window. Correct secrets validate before throttling
           // is even consulted: tunnels share one loopback peer address, so
           // counting first would let strangers lock out the real operator.
+          // AI_ID_SHARE_SECRET is the operator's deliberate multi-use share
+          // credential: every friend holding it enrolls, so it never expires
+          // inside the boot and is never consumed — the operator trades the
+          // one-time guarantee for shareability explicitly, in exchange for
+          // keeping it rotatable by restarting with a new value.
+          const shareSecret = bootShareSecret;
+          const shareValid = shareSecret.length >= 16 && sameSecret(secret, shareSecret);
           const valid =
             !!secret &&
-            !pairing.redeemed &&
-            pairing.expiresAt > Date.now() &&
-            sameSecret(secret, pairing.secret);
+            (shareValid ||
+              (!pairing.redeemed &&
+                pairing.expiresAt > Date.now() &&
+                sameSecret(secret, pairing.secret)));
           if (!valid) {
             if (loginLimited(key)) {
               sendJson(response, 429, { error: "Too many attempts" });
@@ -1654,7 +1669,7 @@ export async function startWebServer(options: {
             sendJson(response, 401, { error: "Pairing failed" });
             return;
           }
-          pairing.redeemed = true;
+          if (!shareValid) pairing.redeemed = true;
           // One-time means one-time across restarts too: the spent digest
           // (never the secret) is durable, so a screenshotted link or copied
           // passphrase cannot enroll again after the server reboots.
