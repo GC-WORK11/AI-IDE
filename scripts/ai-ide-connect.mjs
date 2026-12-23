@@ -98,13 +98,17 @@ function serverUp() {
     .catch(() => false);
 }
 
+function effectiveDataDir() {
+  return process.env.AI_ID_DATA_DIR ?? join(homedir(), ".ai-id");
+}
+
 async function mintThroughRunningServer() {
   // A server already listening never saw this run's password: injecting it is
   // impossible by design (pairing secrets are one-time and server-held), so the
   // only valid move is to ask the server itself to mint a fresh one. The root
   // key that authorizes this never leaves the data directory — loopback only.
   try {
-    const keyPath = join(homedir(), ".ai-id", "access-token");
+    const keyPath = join(effectiveDataDir(), "access-token");
     if (!existsSync(keyPath)) return null;
     const rootKey = readFileSync(keyPath, "utf8").trim();
     if (!rootKey) return null;
@@ -160,10 +164,15 @@ async function ensureServer() {
       // printed dead link is the worst failure mode. Mint fresh randomness
       // through the running server in every path — that is always what the
       // printed link carries. When the very first boot's startup secret is
-      // still live, the mint simply replaces it as the printed credential;
-      // both work, and the minted one never lies.
+      // still live, the mint replaces it server-side — the server carries
+      // one current pairing object, so only the minted secret is valid.
       const minted = await mintThroughRunningServer();
-      if (minted) password = minted;
+      if (!minted) {
+        console.error("The server started, but a fresh pairing secret could not be minted through it.");
+        console.error("Refusing to print a link whose credential may already be spent. Check the server log and retry.");
+        process.exit(1);
+      }
+      password = minted;
       return child;
     }
   }
