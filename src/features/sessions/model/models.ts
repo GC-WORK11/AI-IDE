@@ -1019,9 +1019,10 @@ function pickDefaultId(harness: HarnessId, models: AgentModel[]): string {
     // The operator intent for this product: Fireworks DeepSeek is the
     // default model. Catalog ids vary slightly across opencode generations,
     // so match the distinctive fragment rather than one exact string.
-    const fireworks = models.find((model) =>
-      (model.nativeId ?? model.id).includes("deepseek-v4p1-flash"),
-    );
+    const fireworks = models.find((model) => {
+      const key = (model.nativeId ?? model.id).toLowerCase();
+      return key.includes("fireworks") && key.includes("deepseek");
+    });
     if (fireworks) return fireworks.id;
     return (
       models.find((model) => model.id === DEFAULT_MODEL_ID.opencode)?.id ??
