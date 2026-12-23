@@ -51,7 +51,7 @@ import {
   rebaseCiRepairs,
   trackCiRepair,
 } from "../features/inbox/model/ciRepairTracking";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   orchestrationCheckoutCwd,
   orchestrationProjectCwd,
@@ -3292,9 +3292,15 @@ function Workspace({
   const onOpenTerminal = useCallback(
     (cwd: string, asWorkspaceTab = false, occupySessionId?: string) => {
       const workdir = cwd || terminalCwd;
-      if (!isLocalProject(projectCwdRef.current) || !isLocalProject(workdir))
-        return;
-      if (openProjectTerminal(workdir)) return;
+      // In the browser runtime there is no local machine: every project is
+      // remote, and terminals spawn on the paired machine itself. The desktop
+      // gate that keeps remote projects out of local-terminal spawning must
+      // not apply here.
+      const terminalCapable =
+        !isTauri() ||
+        (isLocalProject(projectCwdRef.current) && isLocalProject(workdir));
+      if (!terminalCapable) return;
+      if (!isRemoteProjectPath(workdir) && openProjectTerminal(workdir)) return;
 
       if (asWorkspaceTab || !activeTab) {
         const file = newTerminalFile(workdir, undefined, sidebarCwd);

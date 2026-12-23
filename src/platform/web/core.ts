@@ -105,7 +105,7 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
               // must never happen silently, or a crafted link would turn the
               // trusted UI into a phishing shell on somebody else's machine.
               const approved = window.confirm(
-                `Connect to a different machine?\n\nCurrently paired: ${previousHost}\nNew machine: ${nextHost}\n\nOnly continue if you opened this link yourself.`,
+                `Connect to a different machine?\n\nCurrently paired: ${previousHost}\nNew machine: ${nextHost}\n\nThis hands control of this browser session to the new machine and signs out of the current one. Continue only if you expected a new pairing QR or link from a machine you administer.`,
               );
               if (!approved) return;
             }
@@ -700,6 +700,20 @@ async function flushWebInvokes(): Promise<void> {
   }
 }
 
+// Terminals spawn on the paired machine itself: a `remote://` cwd naming the
+// paired environment is the machine's own filesystem and must reach the host
+// as a plain host path, or every spawn fails on a nonexistent directory.
+function hostPathForPty(path: unknown): unknown {
+  if (typeof path !== "string" || !path.startsWith("remote://")) return path;
+  const pair = readPair();
+  if (!pair) return path;
+  const rest = path.slice("remote://".length);
+  const slash = rest.indexOf("/");
+  if (slash <= 0) return path;
+  const hostPath = rest.slice(slash + 1);
+  return /^[A-Za-z]:(\/|$)/.test(hostPath) ? hostPath : `/${hostPath}`;
+}
+
 async function webInvoke<T>(command: string, args?: InvokeArgs): Promise<T> {
   // Simultaneous boot/panel reads otherwise pay one loopback/network round trip
   // each and quickly hit the browser's HTTP/1.1 connection limit. Large file
@@ -709,9 +723,13 @@ async function webInvoke<T>(command: string, args?: InvokeArgs): Promise<T> {
     !batchableWebCommand(command, args ?? {}) ||
     JSON.stringify(args ?? {}).length > 256 * 1024
   ) {
+    const scrubbed =
+      command === "pty_spawn" && args && typeof args === "object"
+        ? { ...args, cwd: hostPathForPty((args as Record<string, unknown>).cwd) }
+        : (args ?? {});
     const value = await postWebInvoke<T>("/web/invoke", {
       command,
-      args: args ?? {},
+      args: scrubbed,
     });
     return value.result as T;
   }
