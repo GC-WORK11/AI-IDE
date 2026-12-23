@@ -158,6 +158,15 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
             // credential exists, both must read again.
             window.dispatchEvent(new Event("monocode:remote-machines"));
             window.dispatchEvent(new Event("monocode:remote-projects-changed"));
+            // First pairing is exactly when a friend needs the working folder:
+            // surface the machine folder picker once per browser instead of
+            // leaving them in a workspace pointed at the operator's project.
+            if (!localStorage.getItem("ai-id.folder-picked")) {
+              localStorage.setItem("ai-id.folder-picked", "1");
+              window.setTimeout(() => {
+                window.dispatchEvent(new Event("monocode:open-remote-project"));
+              }, 1200);
+            }
           } catch {
             // Redemption failure leaves everything exactly as it was — the
             // existing pairing survives untouched and the link can be
@@ -233,6 +242,15 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
             // value existed before the first render.
             const notifySeeded = () => {
               window.dispatchEvent(new Event("monocode:remote-projects-changed"));
+            // First pairing is exactly when a friend needs the working folder:
+            // surface the machine folder picker once per browser instead of
+            // leaving them in a workspace pointed at the operator's project.
+            if (!localStorage.getItem("ai-id.folder-picked")) {
+              localStorage.setItem("ai-id.folder-picked", "1");
+              window.setTimeout(() => {
+                window.dispatchEvent(new Event("monocode:open-remote-project"));
+              }, 1200);
+            }
               window.dispatchEvent(new Event("monocode:remote-machines"));
             };
             notifySeeded();
