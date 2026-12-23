@@ -71,10 +71,30 @@ function dismissBootSplash() {
     }, 180);
   };
   // useLayoutEffect runs before paint. Two frames later the app is on
-  // screen, so the fade reveals UI instead of the desktop blur.
-  requestAnimationFrame(() => {
-    requestAnimationFrame(fade);
-  });
+  // screen, so the fade reveals UI instead of the desktop blur. Hidden tabs
+  // get no animation frames at all — a pairing link opened in the background
+  // would otherwise mount the whole app behind an opaque splash forever, so
+  // they take the timer path and the frame path guards against double-firing.
+  let faded = false;
+  const fadeOnce = () => {
+    if (faded) return;
+    faded = true;
+    fade();
+  };
+  if (document.visibilityState === "hidden") {
+    window.setTimeout(fadeOnce, 120);
+  } else {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(fadeOnce);
+    });
+  }
+  document.addEventListener(
+    "visibilitychange",
+    () => {
+      if (document.visibilityState === "visible") fadeOnce();
+    },
+    { once: true },
+  );
 }
 
 function BootGate({ children }: { children: React.ReactNode }) {
