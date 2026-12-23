@@ -326,7 +326,7 @@ if(pairSecret){
     if(rr.ok){
       const {deviceToken}=await rr.json();
       const r=await fetch('/web/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:deviceToken})});
-      if(r.ok){const raw=new URLSearchParams(location.search).get('next')||'/';const dest=new URL(raw,location.origin);location.href=dest.origin===location.origin?raw:'/'}
+      if(r.ok){try{localStorage.setItem('ai-id.pair',JSON.stringify({endpoint:location.origin,token:deviceToken}))}catch{}const raw=new URLSearchParams(location.search).get('next')||'/';const dest=new URL(raw,location.origin);location.href=dest.origin===location.origin?raw:'/'}
     }else document.querySelector('.error').textContent='This pairing link did not match a running server.';
   }catch{document.querySelector('.error').textContent='This pairing link did not match a running server.'}
 }
