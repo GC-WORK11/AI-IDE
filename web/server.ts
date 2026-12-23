@@ -318,13 +318,13 @@ const MIME: Record<string, string> = {
 
 const LOGIN_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI-IDE</title><style>
 :root{color-scheme:dark}body{margin:0;min-height:100vh;display:grid;place-items:center;background:hsl(240 0% 9%);color:#eee;font:14px/system-ui,-apple-system,Segoe UI,sans-serif}form{width:min(360px,calc(100vw - 32px));padding:24px;border:1px solid #ffffff1c;border-radius:16px;background:#ffffff08;box-shadow:0 24px 80px #0007}img{width:48px;height:48px}h1{margin:12px 0 4px;font-size:20px;font-weight:650}p{margin:0 0 18px;color:#aaa;line-height:1.45}input{box-sizing:border-box;width:100%;border:1px solid #ffffff24;border-radius:10px;background:#0003;color:#fff;padding:11px 12px;outline:none}input:focus{border-color:#7aa2ff}button{width:100%;margin-top:12px;border:0;border-radius:10px;background:#eef;color:#111;padding:11px 12px;font-weight:650;cursor:pointer}.local{background:transparent;color:#eef;border:1px solid #ffffff24}.error{min-height:18px;margin-top:10px;color:#ff8f8f;font-size:12px}</style></head><body><form method="post" action="/web/login"><img src="/monocode.png" alt=""><h1>AI-IDE</h1><p>Enter this server's access key. The key is printed in the server log on first start and stored in its private data directory.</p><input name="token" type="password" autocomplete="current-password" placeholder="Access key" required autofocus><button>Open AI-IDE</button><button class="local" type="button" id="local">Continue on this machine</button><div class="error"></div><script>(async()=>{
+const safeNext=()=>{const raw=new URLSearchParams(location.search).get('next')||'/';const dest=new URL(raw,location.origin);return dest.origin===location.origin?raw:'/'};
 const pairSecretRaw=(location.hash.match(/access=([^&]+)/)||[])[1];const pairSecret=pairSecretRaw?decodeURIComponent(pairSecretRaw):'';
 if(pairSecret){
   history.replaceState(null,'',location.pathname+location.search);
   // A tunnel hiccup exactly here used to burn the one-shot secret while the
   // browser kept nothing. Reuse an existing same-origin pair first, and write
   // the new credential the instant redeem answers — before anything else can fail.
-  const safeNext=()=>{const raw=new URLSearchParams(location.search).get('next')||'/';const dest=new URL(raw,location.origin);return dest.origin===location.origin?raw:'/'};
   const existing=(()=>{try{const ep=JSON.parse(localStorage.getItem('ai-id.pair')||'null');return ep&&ep.endpoint===location.origin?ep.token:null}catch{return null}})();
   if(existing){
     const reuse=await fetch('/web/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:existing})});
