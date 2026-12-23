@@ -5884,7 +5884,7 @@ function Workspace({
           preserveOpenFiles: origin === "cli",
           scope: tabCloseScope,
           replacement: {
-            harness: seed?.harness ?? "cursor",
+            harness: seed?.harness ?? "opencode",
             cwd: seed?.cwd ?? sidebarCwd,
             model: seed?.model,
             runtimeMode: seed?.runtimeMode,
