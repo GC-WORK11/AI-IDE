@@ -121,8 +121,13 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
             // but nothing knows to read again unless the change event
             // fires — the server-injected path never needed one because the
             // value existed before the first render.
-            window.dispatchEvent(new Event("monocode:remote-projects-changed"));
-            window.dispatchEvent(new Event("monocode:remote-machines"));
+            const notifySeeded = () => {
+              window.dispatchEvent(new Event("monocode:remote-projects-changed"));
+              window.dispatchEvent(new Event("monocode:remote-machines"));
+            };
+            notifySeeded();
+            setTimeout(notifySeeded, 1_500);
+            setTimeout(notifySeeded, 4_500);
           }
         } finally {
           clearTimeout(timeout);
