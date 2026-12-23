@@ -5,6 +5,47 @@ const STORE_PREFIX = "ai-id.local-command.";
 
 const PAIR_CONNECT_KEY = "ai-id.pair.connect";
 const PAIR_TOKEN_KEY = "ai-id.pair.token";
+// Endpoint and token are one credential: stored as a single JSON document so
+// no interleaving of writes — across tabs or a crash mid-pairing — can ever
+// mix one machine's endpoint with another machine's token. The split legacy
+// keys migrate into the document on first read and are then removed.
+const PAIR_KEY = "ai-id.pair";
+
+function readPair(): { endpoint: string; token: string } | null {
+  try {
+    const raw = localStorage.getItem(PAIR_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { endpoint?: unknown; token?: unknown };
+      if (typeof parsed.endpoint === "string" && typeof parsed.token === "string" && parsed.endpoint && parsed.token) {
+        return { endpoint: parsed.endpoint, token: parsed.token };
+      }
+    }
+    const endpoint = localStorage.getItem(PAIR_CONNECT_KEY);
+    const token = localStorage.getItem(PAIR_TOKEN_KEY);
+    if (endpoint && token) {
+      const migrated = { endpoint, token };
+      localStorage.setItem(PAIR_KEY, JSON.stringify(migrated));
+      localStorage.removeItem(PAIR_CONNECT_KEY);
+      localStorage.removeItem(PAIR_TOKEN_KEY);
+      return migrated;
+    }
+  } catch {
+    // storage unavailable or corrupt — treated as unpaired
+  }
+  return null;
+}
+
+function writePair(endpoint: string, token: string): void {
+  localStorage.setItem(PAIR_KEY, JSON.stringify({ endpoint, token }));
+  localStorage.removeItem(PAIR_CONNECT_KEY);
+  localStorage.removeItem(PAIR_TOKEN_KEY);
+}
+
+function clearPair(): void {
+  localStorage.removeItem(PAIR_KEY);
+  localStorage.removeItem(PAIR_CONNECT_KEY);
+  localStorage.removeItem(PAIR_TOKEN_KEY);
+}
 let pairingRedemption: Promise<void> = Promise.resolve();
 let pairBootstrap: Promise<void> = Promise.resolve();
 
@@ -50,7 +91,7 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
             // Confirm BEFORE redeeming: the secret is single-use, so a
             // redemption the user then cancels would burn it — an interrupted
             // or accidental dialog must leave the link openable again.
-            const previousEndpoint = localStorage.getItem(PAIR_CONNECT_KEY);
+            const previousEndpoint = readPair()?.endpoint ?? null;
             if (previousEndpoint && previousEndpoint !== endpoint) {
               let previousHost = previousEndpoint;
               let nextHost = endpoint;
@@ -88,16 +129,14 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
             // it unless the server forgets it: revoke before letting go. This
             // is best-effort — a dead endpoint cannot be told, and the token
             // dies with it anyway.
-            const retiringEndpoint = localStorage.getItem(PAIR_CONNECT_KEY);
-            const retiringToken = localStorage.getItem(PAIR_TOKEN_KEY);
-            if (retiringEndpoint && retiringToken) {
-              void fetch(`${retiringEndpoint}/web/logout`, {
+            const retiring = readPair();
+            if (retiring) {
+              void fetch(`${retiring.endpoint}/web/logout`, {
                 method: "POST",
-                headers: { authorization: `Bearer ${retiringToken}`, "X-AI-ID-Request": "1" },
+                headers: { authorization: `Bearer ${retiring.token}`, "X-AI-ID-Request": "1" },
               }).catch(() => undefined);
             }
-            localStorage.setItem(PAIR_CONNECT_KEY, endpoint);
-            localStorage.setItem(PAIR_TOKEN_KEY, value.deviceToken);
+            writePair(endpoint, value.deviceToken);
             // Machine and project lists loaded at startup raced the async
             // redemption and cached empty or failed results: now that a
             // credential exists, both must read again.
@@ -117,9 +156,10 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
     pairBootstrap = (async () => {
       try {
         await pairingRedemption;
-        const token = localStorage.getItem(PAIR_TOKEN_KEY);
-        const connectEndpoint = localStorage.getItem(PAIR_CONNECT_KEY);
-        if (!token || !connectEndpoint) return;
+        const pair = readPair();
+        if (!pair) return;
+        const token = pair.token;
+        const connectEndpoint = pair.endpoint;
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 4_000);
         try {
@@ -161,7 +201,7 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
  * when this build is hosted statically, or same-origin "" otherwise. */
 export function apiBase(): string {
   try {
-    return localStorage.getItem(PAIR_CONNECT_KEY) ?? "";
+    return readPair()?.endpoint ?? "";
   } catch {
     return "";
   }
@@ -169,7 +209,7 @@ export function apiBase(): string {
 
 export function pairToken(): string {
   try {
-    return localStorage.getItem(PAIR_TOKEN_KEY) ?? "";
+    return readPair()?.token ?? "";
   } catch {
     return "";
   }
@@ -658,21 +698,19 @@ let ptyChain: Promise<unknown> = Promise.resolve();
 const BOOTSTRAP_DEPENDENT_LOCALS = new Set(["default_cwd", "home_dir"]);
 
 export async function unpairCurrentDevice(): Promise<void> {
-  const endpoint = localStorage.getItem(PAIR_CONNECT_KEY);
-  const token = localStorage.getItem(PAIR_TOKEN_KEY);
-  if (endpoint && token) {
+  const pair = readPair();
+  if (pair) {
     try {
-      await fetch(`${endpoint}/web/logout`, {
+      await fetch(`${pair.endpoint}/web/logout`, {
         method: "POST",
-        headers: { authorization: `Bearer ${token}`, "X-AI-ID-Request": "1" },
+        headers: { authorization: `Bearer ${pair.token}`, "X-AI-ID-Request": "1" },
       });
     } catch {
       // Even unreachable, the local credential is dropped below: this device
       // is unpaired either way, and the server-side token expires on restart.
     }
   }
-  localStorage.removeItem(PAIR_CONNECT_KEY);
-  localStorage.removeItem(PAIR_TOKEN_KEY);
+  clearPair();
 }
 
 if (typeof window !== "undefined") {
