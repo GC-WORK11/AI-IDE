@@ -636,11 +636,23 @@ async function webInvoke<T>(command: string, args?: InvokeArgs): Promise<T> {
 // and same-tick bursts still collapse into a single batch upstream.
 let ptyChain: Promise<unknown> = Promise.resolve();
 
+// Answers that come out of the paired bootstrap rather than the server must
+// still wait for that read to land: the app asks for its launch directory in
+// the first moments of boot, long before a cross-origin bootstrap fetch could
+// otherwise finish, and a wrong answer then is cached for the whole session.
+const BOOTSTRAP_DEPENDENT_LOCALS = new Set(["default_cwd", "home_dir"]);
+
 export async function invoke<T>(
   command: string,
   args?: InvokeArgs,
   _options?: InvokeOptions,
 ): Promise<T> {
+  if (BOOTSTRAP_DEPENDENT_LOCALS.has(command)) {
+    await Promise.race([
+      pairingRedemption.then(() => pairBootstrap),
+      new Promise<void>((resolvePromise) => setTimeout(resolvePromise, 10_000)),
+    ]);
+  }
   const local = localCommand(command, args ?? {});
   if (local.handled) return local.value as T;
   if (/^pty_(write|resize|spawn|kill|kill_all|status)$/.test(command)) {
