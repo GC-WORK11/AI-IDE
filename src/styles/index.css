@@ -4424,6 +4424,28 @@ html.ai-id-web .window-controls {
     margin-right: 8px;
   }
 
+  /* Header at phone width: back/forward chevrons are desktop window
+     navigation and steal the width the tabs need; scroll arrows squeeze
+     the active tab into overlapping them. Neither earns its pixels. */
+  html.ai-id-web header button[aria-label^="Back ("],
+  html.ai-id-web header button[aria-label^="Forward ("],
+  html.ai-id-web header button[aria-label^="Scroll tabs"] {
+    display: none;
+  }
+
+  /* Popovers become bottom sheets on phones: anchored flyout positioning
+     breaks down when the trigger sits at the screen bottom, which is where
+     the composer lives. A sheet pinned to the viewport floor is the mobile
+     idiom and can never clip off-screen. */
+  html.ai-id-web [data-popover-side] {
+    left: 8px !important;
+    right: 8px !important;
+    top: auto !important;
+    bottom: 8px !important;
+    width: auto !important;
+    max-width: calc(100vw - 16px) !important;
+  }
+
   /* Liquid-glass treatment for floating surfaces */
   html.ai-id-web [data-composer-box],
   html.ai-id-web .inset-card,

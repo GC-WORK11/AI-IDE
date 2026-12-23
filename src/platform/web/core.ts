@@ -669,6 +669,7 @@ function batchableWebCommand(command: string, args: InvokeArgs): boolean {
 async function postWebInvoke<T>(
   path: string,
   body: unknown,
+  command?: string,
 ): Promise<WebInvokeResult<T>> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -677,10 +678,15 @@ async function postWebInvoke<T>(
   const paired = pairToken();
   if (paired) headers.Authorization = `Bearer ${paired}`;
   // A stalled tunnel or dying server must surface as an error, not a
-  // forever-spinning composer or terminal: 30s is generous for loopback
-  // and still finite for the worst cellular path.
+  // forever-spinning composer or terminal. text.prompt is the deliberate
+  // exception: the server allows it 130s because a composer answer can
+  // legitimately generate that long — aborting earlier would kill healthy
+  // answers and misreport them as unreachable. The controller stays armed
+  // until the body is parsed: a response that stalls after headers is
+  // exactly as dead as one that never starts.
+  const timeoutMs = command === "text.prompt" ? 135_000 : 30_000;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 30_000);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   let response: Response;
   try {
     response = await fetch(apiUrl(path), {
@@ -691,13 +697,21 @@ async function postWebInvoke<T>(
     });
   } catch (error) {
     if (controller.signal.aborted) {
-      throw new Error("AI-IDE server did not answer within 30s — the machine may be unreachable");
+      throw new Error("AI-IDE server did not answer in time — the machine may be unreachable");
+    }
+    throw error;
+  }
+  let value: WebInvokeResult<T>;
+  try {
+    value = (await response.json().catch(() => ({}))) as WebInvokeResult<T>;
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw new Error("AI-IDE server stalled mid-response — the machine may be unreachable");
     }
     throw error;
   } finally {
     clearTimeout(timeout);
   }
-  const value = (await response.json().catch(() => ({}))) as WebInvokeResult<T>;
   if (!response.ok || value.error) {
     throw new Error(value.error ?? `AI-IDE server returned HTTP ${response.status}`);
   }
@@ -777,7 +791,7 @@ async function webInvoke<T>(command: string, args?: InvokeArgs): Promise<T> {
     const value = await postWebInvoke<T>("/web/invoke", {
       command,
       args: scrubbed,
-    });
+    }, command);
     return value.result as T;
   }
   return new Promise<T>((resolve, reject) => {

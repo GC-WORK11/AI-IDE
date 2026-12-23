@@ -170,18 +170,6 @@ if (window.matchMedia("(max-width: 700px)").matches) {
     }
   };
   scrim.addEventListener("click", closeDrawer);
-  // Selecting a chat, project, or view inside the drawer closes it — the
-  // desktop pattern of keeping both visible cannot fit a phone.
-  document.addEventListener("click", (event) => {
-    const target = event.target as HTMLElement;
-    if (
-      sidebarOpen() &&
-      target.closest(".inset-rail-host aside button") &&
-      !target.closest('button[aria-label^="Toggle Sidebar"]')
-    ) {
-      window.setTimeout(closeDrawer, 60);
-    }
-  });
   new MutationObserver(syncScrim).observe(document.body, {
     childList: true,
     subtree: true,

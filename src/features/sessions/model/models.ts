@@ -213,7 +213,7 @@ export const DEFAULT_MODEL_ID: Record<HarnessId, string> = {
   codex: "",
   cursor: "cursor:composer-2.5",
   grok: "grok:grok-4.6",
-  opencode: "opencode:glm-5",
+  opencode: "opencode:fireworks/accounts/fireworks/models/deepseek-v4p1-flash",
   pi: "pi:default",
   omp: "omp:default",
   fx: "fx:zai/glm-5.2-fast",
@@ -852,7 +852,7 @@ export function defaultSessionChoice(cwd?: string): LastModelChoice {
   const last = loadLastModelChoice();
   const harness = firstEnabledHarness(
     cwd,
-    project.defaultHarness ?? last?.harness ?? "cursor",
+    project.defaultHarness ?? last?.harness ?? "opencode",
   );
   const model =
     project.models?.[harness] ??
