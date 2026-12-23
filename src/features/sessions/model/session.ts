@@ -626,7 +626,11 @@ function projectSessionChoice(
     (project.defaultHarness === harness ? project.defaultModel : undefined) ??
     (project.defaultHarness == null && harness === seedHarness
       ? seed?.model
-      : undefined);
+      : undefined) ??
+    // Nothing stored anywhere: the harness's own preference decides. Without
+    // this the model is undefined and the catalog's first free-tier entry
+    // silently becomes what the session runs.
+    preferredModelId(harness);
   return { harness, model };
 }
 
