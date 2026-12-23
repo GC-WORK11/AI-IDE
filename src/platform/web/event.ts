@@ -22,6 +22,11 @@ if (typeof WebSocket !== "undefined") {
         "X-AI-ID-Request": "1",
       };
       const paired = pairToken();
+      // Cross-origin without a credential can never mint: the 401 noise at
+      // every boot before pairing lands is pure console litter.
+      if (!paired && new URL(apiUrl("/web/events-ticket")).origin !== window.location.origin) {
+        return null;
+      }
       if (paired) headers.Authorization = `Bearer ${paired}`;
       const response = await fetch(apiUrl("/web/events-ticket"), {
         method: "POST",
