@@ -122,7 +122,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   {
     id: "monos",
     group: "agents",
-    label: "Monos",
+    label: "Agents",
     description:
       "The resident agent beside your tabs, and which projects have one.",
     keywords: "mono resident agent mascot claim project title bar",
