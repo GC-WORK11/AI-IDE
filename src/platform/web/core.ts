@@ -163,6 +163,17 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
             // existing pairing survives untouched and the link can be
             // opened again.
           }
+          // A friend scanning a consumed or mistyped link must not land in a
+          // silent empty app — say plainly what happened and what to do.
+          if (!readPair()) {
+            const notice = document.createElement("div");
+            notice.setAttribute(
+              "style",
+              "position:fixed;inset:auto 16px 16px 16px;z-index:100;padding:14px 18px;border-radius:12px;background:rgba(20,18,30,0.92);color:#f0ecf8;font:14px/1.5 system-ui;backdrop-filter:blur(18px);border:1px solid rgba(255,255,255,0.12);max-width:420px;margin:0 auto;text-align:center",
+            );
+            notice.textContent = "This pairing link is invalid or expired — ask the operator for a fresh one.";
+            document.body.appendChild(notice);
+          }
         })();
       }
 
