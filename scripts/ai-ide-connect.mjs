@@ -329,7 +329,9 @@ async function main() {
   console.log("");
   let qrcode = null;
   try {
-    qrcode = require("qrcode");
+    // This file is an ES module: bare `require` is undefined here, which used
+    // to silently kill the scan-first pairing path on every run.
+    qrcode = (await import("qrcode")).default ?? (await import("qrcode"));
   } catch {
     // The QR is a convenience; the links below are the real interface.
   }
