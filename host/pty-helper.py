@@ -90,9 +90,25 @@ def main() -> int:
 
     def session_members() -> list:
         # Linux /proc: every process whose session id is the shell pid —
-        # foreground and background job groups alike. Empty off-Linux, where
-        # the group fallback below is the best available effort.
+        # foreground and background job groups alike. macOS has no /proc, so
+        # fall back to `ps -axo pid=,sess=` which reports the session id of
+        # every process; same guarantee, different enumeration.
         members = []
+        try:
+            import subprocess
+
+            out = subprocess.run(
+                ["ps", "-axo", "pid=,sess="], capture_output=True, text=True, timeout=5
+            )
+            if out.returncode == 0 and out.stdout.strip():
+                for line in out.stdout.splitlines():
+                    parts = line.split()
+                    if len(parts) >= 2 and int(parts[1]) == pid:
+                        members.append(int(parts[0]))
+                if members:
+                    return members
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
         try:
             for entry in os.listdir("/proc"):
                 if not entry.isdigit():

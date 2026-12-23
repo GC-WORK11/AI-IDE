@@ -16,7 +16,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, chmodSync } from "node:fs";
+import { existsSync, mkdirSync, chmodSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, platform, arch, tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -35,7 +35,7 @@ if (flag("password") !== null) {
   console.error("Pass the password as AI_ID_PASSWORD instead — command line arguments are visible to every process on this machine and land in shell history.");
   process.exit(1);
 }
-const password = process.env.AI_ID_PASSWORD ?? randomBytes(18).toString("base64url");
+let password = process.env.AI_ID_PASSWORD ?? randomBytes(18).toString("base64url");
 // Internet-exposed pairing needs real entropy, not memorable strings: a weak
 // key on a public tunnel is one casual guess away from a full shell on this
 // machine. Length alone is not entropy — "passwordpassword" passes a length
@@ -49,7 +49,7 @@ async function weakForTunnel(value) {
   const { ZxcvbnFactory } = await import("@zxcvbn-ts/core");
   const common = await import("@zxcvbn-ts/language-common");
   const estimator = new ZxcvbnFactory({
-    adjacencyGraphs: common.adjacencyGraphs,
+    graphs: common.adjacencyGraphs,
     dictionary: common.dictionary,
   });
   const result = await estimator.checkAsync(value);
@@ -98,10 +98,39 @@ function serverUp() {
     .catch(() => false);
 }
 
+async function mintThroughRunningServer() {
+  // A server already listening never saw this run's password: injecting it is
+  // impossible by design (pairing secrets are one-time and server-held), so the
+  // only valid move is to ask the server itself to mint a fresh one. The root
+  // key that authorizes this never leaves the data directory — loopback only.
+  try {
+    const keyPath = join(homedir(), ".ai-id", "access-token");
+    if (!existsSync(keyPath)) return null;
+    const rootKey = readFileSync(keyPath, "utf8").trim();
+    if (!rootKey) return null;
+    const response = await fetch(`http://127.0.0.1:${port}/web/pair/mint`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${rootKey}`, "content-type": "application/json" },
+    });
+    if (!response.ok) return null;
+    const body = await response.json();
+    return typeof body.secret === "string" && body.secret ? body.secret : null;
+  } catch {
+    return null;
+  }
+}
+
 async function ensureServer() {
   if (await serverUp()) {
     step(`reusing the AI-IDE server already listening on port ${port}`);
-    return null;
+    const minted = await mintThroughRunningServer();
+    if (minted) {
+      password = minted;
+      return null;
+    }
+    console.error("An AI-IDE server is already running, but its pairing key could not be minted.");
+    console.error("Stop the running server (or check ~/.ai-id/access-token permissions) and retry.");
+    process.exit(1);
   }
   step("starting the AI-IDE server…");
   const child = spawn(
@@ -133,7 +162,10 @@ async function ensureServer() {
 
 const CLOUDFLARED_VERSION = "2026.12.2";
 const CLOUDFLARED_SHA256 = {
-  "linux-x64": null, // filled from the release notes when pinned; download is HTTPS+signed by Cloudflare
+  // Verified against the official GitHub release artifact for 2026.12.2.
+  // Platforms without a pinned digest are never auto-downloaded: install
+  // cloudflared manually there and it will be picked up from PATH.
+  "linux-x64": "758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2",
 };
 
 function cloudflaredTarget() {
@@ -167,11 +199,27 @@ async function ensureCloudflared() {
     process.exit(1);
   }
   const bytes = Buffer.from(await response.arrayBuffer());
+  const expected = CLOUDFLARED_SHA256[`${platform()}-${arch()}`];
+  if (!expected) {
+    console.error(`No pinned checksum for cloudflared on ${platform()}-${arch()}; refusing to auto-download.`);
+    console.error("Install cloudflared manually from https://github.com/cloudflare/cloudflared/releases");
+    process.exit(1);
+  }
+  const { createHash } = await import("node:crypto");
+  const actual = createHash("sha256").update(bytes).digest("hex");
+  if (actual !== expected) {
+    console.error(`cloudflared checksum mismatch: got ${actual}, want ${expected}. Refusing to run it.`);
+    process.exit(1);
+  }
   if (target.endsWith(".tgz")) {
-    const packed = join(tmpdir(), `cloudflared-${process.pid}.tgz`);
-    const { writeFileSync } = await import("node:fs");
+    // Never write to predictable shared-tmp paths: a precreated symlink there
+    // would redirect the write. Fresh mkdtemp inside the 0700 bin directory.
+    const { writeFileSync, mkdtempSync, rmSync } = await import("node:fs");
+    const scratch = mkdtempSync(join(binDir, "dl-"));
+    const packed = join(scratch, "cloudflared.tgz");
     writeFileSync(packed, bytes);
     spawnSync("tar", ["xzf", packed, "-C", binDir], { stdio: "ignore" });
+    rmSync(scratch, { recursive: true, force: true });
   } else {
     const { writeFileSync } = await import("node:fs");
     writeFileSync(binary, bytes);

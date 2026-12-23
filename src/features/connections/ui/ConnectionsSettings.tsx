@@ -20,6 +20,17 @@ const input =
 const button =
   "rounded-lg bg-selection px-3 py-2 text-[13px] font-medium hover:bg-selection-hover disabled:opacity-40";
 
+// Mirrors PAIR_CONNECT_KEY in src/platform/web/core.ts: set only when this
+// browser paired with an AI-IDE host. Absent in the desktop app, where the
+// sign-out row therefore never renders.
+function pairedBrowserEndpoint(): string | null {
+  try {
+    return window.localStorage.getItem("ai-id.pair.connect");
+  } catch {
+    return null;
+  }
+}
+
 export function ConnectionsSettings() {
   const { machines, loaded } = useRemoteMachines();
   const [adding, setAdding] = useState(false);
@@ -262,6 +273,27 @@ export function ConnectionsSettings() {
           </button>
         )}
       </div>
+      {pairedBrowserEndpoint() ? (
+        <div className="flex items-center justify-between gap-4 rounded-xl border border-stroke px-4 py-3">
+          <div className="min-w-0">
+            <div className="truncate text-[13px] font-medium text-content">
+              This browser
+            </div>
+            <div className="mt-0.5 truncate text-[12px] text-content/45">
+              Signed in to {pairedBrowserEndpoint()} — signing out revokes this device's
+              credential on the host.
+            </div>
+          </div>
+          <button
+            className={`${button} shrink-0`}
+            onClick={() => {
+              window.dispatchEvent(new Event("monocode:unpair"));
+            }}
+          >
+            Sign out
+          </button>
+        </div>
+      ) : null}
       {machines.length > 0 ? (
         <div className="divide-y divide-stroke overflow-hidden rounded-xl border border-stroke">
           {machines.map((machine) => (

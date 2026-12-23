@@ -47,22 +47,9 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
       if (fragmentToken && endpoint) {
         pairingRedemption = (async () => {
           try {
-            const controller = new AbortController();
-            const redemptionTimeout = setTimeout(() => controller.abort(), 8_000);
-            let response: Response;
-            try {
-              response = await fetch(`${endpoint}/web/pair/redeem`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json", "X-AI-ID-Request": "1" },
-                body: JSON.stringify({ secret: fragmentToken }),
-                signal: controller.signal,
-              });
-            } finally {
-              clearTimeout(redemptionTimeout);
-            }
-            if (!response.ok) return;
-            const value = (await response.json()) as { deviceToken?: string };
-            if (typeof value.deviceToken !== "string" || value.deviceToken.length === 0) return;
+            // Confirm BEFORE redeeming: the secret is single-use, so a
+            // redemption the user then cancels would burn it — an interrupted
+            // or accidental dialog must leave the link openable again.
             const previousEndpoint = localStorage.getItem(PAIR_CONNECT_KEY);
             if (previousEndpoint && previousEndpoint !== endpoint) {
               let previousHost = previousEndpoint;
@@ -80,6 +67,34 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
                 `Connect to a different machine?\n\nCurrently paired: ${previousHost}\nNew machine: ${nextHost}\n\nOnly continue if you opened this link yourself.`,
               );
               if (!approved) return;
+            }
+            const controller = new AbortController();
+            const redemptionTimeout = setTimeout(() => controller.abort(), 8_000);
+            let response: Response;
+            try {
+              response = await fetch(`${endpoint}/web/pair/redeem`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json", "X-AI-ID-Request": "1" },
+                body: JSON.stringify({ secret: fragmentToken }),
+                signal: controller.signal,
+              });
+            } finally {
+              clearTimeout(redemptionTimeout);
+            }
+            if (!response.ok) return;
+            const value = (await response.json()) as { deviceToken?: string };
+            if (typeof value.deviceToken !== "string" || value.deviceToken.length === 0) return;
+            // The credential being replaced stays valid for anyone who copied
+            // it unless the server forgets it: revoke before letting go. This
+            // is best-effort — a dead endpoint cannot be told, and the token
+            // dies with it anyway.
+            const retiringEndpoint = localStorage.getItem(PAIR_CONNECT_KEY);
+            const retiringToken = localStorage.getItem(PAIR_TOKEN_KEY);
+            if (retiringEndpoint && retiringToken) {
+              void fetch(`${retiringEndpoint}/web/logout`, {
+                method: "POST",
+                headers: { authorization: `Bearer ${retiringToken}`, "X-AI-ID-Request": "1" },
+              }).catch(() => undefined);
             }
             localStorage.setItem(PAIR_CONNECT_KEY, endpoint);
             localStorage.setItem(PAIR_TOKEN_KEY, value.deviceToken);
@@ -641,6 +656,30 @@ let ptyChain: Promise<unknown> = Promise.resolve();
 // the first moments of boot, long before a cross-origin bootstrap fetch could
 // otherwise finish, and a wrong answer then is cached for the whole session.
 const BOOTSTRAP_DEPENDENT_LOCALS = new Set(["default_cwd", "home_dir"]);
+
+export async function unpairCurrentDevice(): Promise<void> {
+  const endpoint = localStorage.getItem(PAIR_CONNECT_KEY);
+  const token = localStorage.getItem(PAIR_TOKEN_KEY);
+  if (endpoint && token) {
+    try {
+      await fetch(`${endpoint}/web/logout`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "X-AI-ID-Request": "1" },
+      });
+    } catch {
+      // Even unreachable, the local credential is dropped below: this device
+      // is unpaired either way, and the server-side token expires on restart.
+    }
+  }
+  localStorage.removeItem(PAIR_CONNECT_KEY);
+  localStorage.removeItem(PAIR_TOKEN_KEY);
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("monocode:unpair", () => {
+    void unpairCurrentDevice().finally(() => window.location.assign("/"));
+  });
+}
 
 export async function invoke<T>(
   command: string,
