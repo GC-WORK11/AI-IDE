@@ -188,6 +188,34 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
             delete value.name;
             delete value.version;
             (window as { __AI_ID_BOOTSTRAP__?: unknown }).__AI_ID_BOOTSTRAP__ = value;
+            // Persist the seeded project into the same registry the rail and
+            // workspace read, so resolution never depends on the in-memory
+            // bootstrap having landed before the first render.
+            try {
+              const project = (value as { project?: { environmentId?: unknown; projectId?: unknown; cwd?: unknown } }).project;
+              if (
+                project &&
+                typeof project.environmentId === "string" &&
+                typeof project.projectId === "string" &&
+                typeof project.cwd === "string"
+              ) {
+                const slashed = project.cwd.replace(/\\/g, "/").replace(/\/+$/, "");
+                const key = `remote://${project.environmentId}/${slashed.replace(/^\/+/, "")}`;
+                const registryKey = "monocode.remote-projects.v2";
+                const existing = JSON.parse(localStorage.getItem(registryKey) ?? "{}") as Record<string, unknown>;
+                if (!existing[key]) {
+                  existing[key] = {
+                    key,
+                    environmentId: project.environmentId,
+                    projectId: project.projectId,
+                    cwd: project.cwd,
+                  };
+                  localStorage.setItem(registryKey, JSON.stringify(existing));
+                }
+              }
+            } catch {
+              // seeding in memory still covers this boot
+            }
             // The project rail seeds from this bootstrap whenever it reads,
             // but nothing knows to read again unless the change event
             // fires — the server-injected path never needed one because the
