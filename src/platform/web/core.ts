@@ -3,6 +3,80 @@ export type InvokeOptions = unknown;
 
 const STORE_PREFIX = "ai-id.local-command.";
 
+const PAIR_CONNECT_KEY = "ai-id.pair.connect";
+const PAIR_TOKEN_KEY = "ai-id.pair.token";
+
+if (typeof window !== "undefined" && typeof window.location !== "undefined") {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const connect = params.get("connect");
+    const fragmentToken = /(?:^|[#&])access=([A-Za-z0-9_-]+)/.exec(window.location.hash)?.[1];
+    if (connect) {
+      if (/^https:\/\//.test(connect) || /^http:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(connect)) {
+        localStorage.setItem(PAIR_CONNECT_KEY, connect.replace(/\/+$/, ""));
+        if (fragmentToken) localStorage.setItem(PAIR_TOKEN_KEY, fragmentToken);
+      }
+      params.delete("connect");
+      const search = params.size ? `?${params}` : "";
+      history.replaceState(null, "", window.location.pathname + search);
+      // Same-origin builds receive the launch bootstrap inline in index.html;
+      // a statically hosted build must fetch it from the paired machine before
+      // any feature code reads window.__AI_ID_BOOTSTRAP__. This is one small
+      // JSON document fetched exactly once per page load, so the boot uses a
+      // synchronous request here for the same determinism the inline script
+      // gives the same-origin flow — module evaluation cannot continue until
+      // the bootstrap exists, which is precisely the invariant the inline
+      // variant provides.
+      try {
+        const token = localStorage.getItem(PAIR_TOKEN_KEY);
+        if (token) {
+          const xhr = new XMLHttpRequest();
+          xhr.open("GET", `${localStorage.getItem(PAIR_CONNECT_KEY)}/web/bootstrap?access_token=${encodeURIComponent(token)}`, false);
+          xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+          xhr.send();
+          if (xhr.status >= 200 && xhr.status < 300) {
+            const value = JSON.parse(xhr.responseText) as Record<string, unknown>;
+            delete value.name;
+            delete value.version;
+            (window as { __AI_ID_BOOTSTRAP__?: unknown }).__AI_ID_BOOTSTRAP__ = value;
+          }
+        }
+      } catch {
+        // Without the bootstrap the app still boots; it simply has no launch
+        // project, exactly like a fresh server with nothing to open.
+      }
+    } else if (fragmentToken) {
+      // Same-origin pairing (the tunnel's own login flow handles the cookie);
+      // the key still never belongs in the address bar.
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+  } catch {
+    // Pairing is best-effort; the plain same-origin flow always remains.
+  }
+}
+
+/** Absolute base for backend requests: the paired machine's public endpoint
+ * when this build is hosted statically, or same-origin "" otherwise. */
+export function apiBase(): string {
+  try {
+    return localStorage.getItem(PAIR_CONNECT_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function pairToken(): string {
+  try {
+    return localStorage.getItem(PAIR_TOKEN_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function apiUrl(path: string): string {
+  return `${apiBase()}${path}`;
+}
+
 if (typeof document !== "undefined") {
   document.documentElement.classList.add("ai-id-web");
   if (window.innerWidth < 720) {
@@ -381,12 +455,15 @@ async function postWebInvoke<T>(
   path: string,
   body: unknown,
 ): Promise<WebInvokeResult<T>> {
-  const response = await fetch(path, {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "X-AI-ID-Request": "1",
+  };
+  const paired = pairToken();
+  if (paired) headers.Authorization = `Bearer ${paired}`;
+  const response = await fetch(apiUrl(path), {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-AI-ID-Request": "1",
-    },
+    headers,
     body: JSON.stringify(body),
   });
   const value = (await response.json().catch(() => ({}))) as WebInvokeResult<T>;

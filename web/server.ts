@@ -946,6 +946,11 @@ export async function startWebServer(options: {
   const authorized = (request: IncomingMessage) => {
     const bearer = request.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
     if (bearer && sameSecret(bearer, access.token)) return true;
+    // EventSource cannot send headers, so paired clients pass the key in the
+    // query. The tunnel endpoint is HTTPS end-to-end and nothing on this
+    // server logs request URLs, so the exposure matches a bearer token's.
+    const query = new URL(request.url ?? "/", "http://localhost").searchParams.get("access_token");
+    if (query && sameSecret(query, access.token)) return true;
     const cookie = cookies(request).get(COOKIE);
     return !!cookie && sameSecret(cookie, access.token);
   };
@@ -1271,6 +1276,23 @@ export async function startWebServer(options: {
     { requestTimeout: 130_000, headersTimeout: 10_000, maxHeaderSize: 8192 },
     async (request, response) => {
       try {
+        // Cross-origin pairing: a statically hosted client reaches this
+        // machine directly with a bearer key. Reflect the origin without
+        // credentials — cookies stay same-origin, and mutations still
+        // require the custom header, so no cross-site simple request can
+        // ever mutate state.
+        const origin = request.headers.origin;
+        if (origin && request.url?.startsWith("/web/")) {
+          response.setHeader("Access-Control-Allow-Origin", origin);
+          response.setHeader("Vary", "Origin");
+          response.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-AI-ID-Request");
+          response.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+          if (request.method === "OPTIONS") {
+            response.writeHead(204);
+            response.end();
+            return;
+          }
+        }
         const url = new URL(request.url ?? "/", "http://local");
         if (url.pathname === "/login") {
           login(response, url.searchParams.has("bad"));

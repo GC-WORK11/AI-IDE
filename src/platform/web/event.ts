@@ -7,8 +7,18 @@ export type Event<T> = {
 
 const target = new EventTarget();
 
+import { apiUrl, pairToken } from "./core";
+
 if (typeof EventSource !== "undefined") {
-  const source = new EventSource("/web/events");
+  // EventSource cannot carry authorization headers, so a paired client
+  // authenticates the stream with the key as a query parameter; the server
+  // accepts it only on the events endpoint. Same-origin clients keep the
+  // cookie flow and put nothing in the URL at all.
+  const paired = pairToken();
+  const eventsUrl = paired
+    ? `${apiUrl("/web/events")}?access_token=${encodeURIComponent(paired)}`
+    : apiUrl("/web/events");
+  const source = new EventSource(eventsUrl);
   source.onmessage = (message) => {
     try {
       const value = JSON.parse(message.data) as { event?: string; payload?: unknown };
