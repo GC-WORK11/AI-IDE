@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { WebSocketServer } from "ws";
 import { createReadStream } from "node:fs";
-import { mkdir, readFile, realpath, rm, stat } from "node:fs/promises";
+import { appendFile, mkdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
@@ -453,10 +453,21 @@ async function mintPairingSecret(dataDir: string, chosen?: string): Promise<Pair
   // secrets itself, and re-mints are returned to the loopback operator
   // directly, so no pairing secret — above all an operator-chosen one —
   // persists anywhere after its single use or expiry.
+  const secret = chosen ?? randomBytes(24).toString("base64url");
+  let alreadyRedeemed = false;
+  if (chosen) {
+    try {
+      const used = await readFile(join(dataDir, "redeemed-pairing-digests"), "utf8");
+      const digest = createHash("sha256").update(chosen).digest("hex");
+      alreadyRedeemed = used.split("\n").some((line) => line.trim() === digest);
+    } catch {
+      // no redemption ledger yet — nothing can be already spent
+    }
+  }
   return {
-    secret: chosen ?? randomBytes(24).toString("base64url"),
+    secret,
     expiresAt: Date.now() + PAIRING_SECRET_TTL_MS,
-    redeemed: false,
+    redeemed: alreadyRedeemed,
   };
 }
 
@@ -1564,6 +1575,16 @@ export async function startWebServer(options: {
             return;
           }
           pairing.redeemed = true;
+          // One-time means one-time across restarts too: the spent digest
+          // (never the secret) is durable, so a screenshotted link or copied
+          // passphrase cannot enroll again after the server reboots.
+          try {
+            const digest = createHash("sha256").update(secret).digest("hex");
+            await appendFile(join(dataDir, "redeemed-pairing-digests"), `${digest}\n`, "utf8");
+          } catch {
+            // a ledger write failure weakens restart resistance only; the
+            // in-memory one-time guarantee for this boot still holds.
+          }
           const deviceToken = randomBytes(24).toString("base64url");
           deviceTokens.set(deviceTokenDigest(deviceToken), { createdAt: Date.now() });
           sendJson(response, 200, { deviceToken });
