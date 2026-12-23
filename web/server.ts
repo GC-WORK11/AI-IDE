@@ -454,20 +454,33 @@ async function mintPairingSecret(dataDir: string, chosen?: string): Promise<Pair
   // directly, so no pairing secret — above all an operator-chosen one —
   // persists anywhere after its single use or expiry.
   const secret = chosen ?? randomBytes(24).toString("base64url");
-  let alreadyRedeemed = false;
+  let alreadyIssued = false;
   if (chosen) {
+    // Chosen secrets are one-boot-only material: the digest is ledgered at
+    // mint time, so neither a redeemed nor an expired-but-copied link can
+    // become valid again on a later boot. Re-pairing after the first window
+    // goes through loopback-root minting, which is always fresh randomness.
+    const digest = createHash("sha256").update(chosen).digest("hex");
     try {
       const used = await readFile(join(dataDir, "redeemed-pairing-digests"), "utf8");
-      const digest = createHash("sha256").update(chosen).digest("hex");
-      alreadyRedeemed = used.split("\n").some((line) => line.trim() === digest);
+      alreadyIssued = used.split("\n").some((line) => line.trim() === digest);
     } catch {
-      // no redemption ledger yet — nothing can be already spent
+      // no ledger yet — first boot with this chosen secret
+    }
+    if (!alreadyIssued) {
+      try {
+        await appendFile(join(dataDir, "redeemed-pairing-digests"), `${digest}\n`, "utf8");
+      } catch {
+        // fail closed: without the ledger the one-boot guarantee cannot
+        // outlive a restart, so this chosen secret must be dead on arrival.
+        alreadyIssued = true;
+      }
     }
   }
   return {
     secret,
     expiresAt: Date.now() + PAIRING_SECRET_TTL_MS,
-    redeemed: alreadyRedeemed,
+    redeemed: alreadyIssued,
   };
 }
 
@@ -1578,13 +1591,8 @@ export async function startWebServer(options: {
           // One-time means one-time across restarts too: the spent digest
           // (never the secret) is durable, so a screenshotted link or copied
           // passphrase cannot enroll again after the server reboots.
-          try {
-            const digest = createHash("sha256").update(secret).digest("hex");
-            await appendFile(join(dataDir, "redeemed-pairing-digests"), `${digest}\n`, "utf8");
-          } catch {
-            // a ledger write failure weakens restart resistance only; the
-            // in-memory one-time guarantee for this boot still holds.
-          }
+          // Mint-time ledgering already made this one-boot-only material;
+          // redemption only flips the in-memory flag for this boot.
           const deviceToken = randomBytes(24).toString("base64url");
           deviceTokens.set(deviceTokenDigest(deviceToken), { createdAt: Date.now() });
           sendJson(response, 200, { deviceToken });
