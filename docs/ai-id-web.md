@@ -28,6 +28,20 @@ Useful environment variables:
 
 Terminal tabs use real pseudo-terminals on the host through a small embedded python3 helper (`host/pty-helper.py`), so interactive shells, full-screen programs, resizing, and shell exit codes all behave as they do on the desktop app. Linux and macOS hosts need only `python3` on `PATH`; no native Node modules are installed anywhere. Windows hosts and machines without python3 report a clear unsupported error instead of a broken terminal.
 
+## Zero-setup onboarding and pairing
+
+`npm run connect` starts the server (building it first when needed), opens a secure public tunnel, and prints a QR code plus a pairing link. Opening the link on any phone or laptop signs in automatically — no SSH knowledge, no manual setup.
+
+The security model, end to end:
+
+- The pairing link carries a **one-time pairing secret** in its URL fragment. Fragments never reach any server — not the tunnel edge, not the hosted frontend, not any log. The secret is pairing material only: it is never an API credential.
+- Opening the link **redeems** the secret exactly once, inside a twelve-minute window, at the machine's `/web/pair/redeem` endpoint. Redemption mints a **device token** — a random per-device credential — and only that token is stored or sent anywhere. Additional devices mint fresh one-time links on the machine itself (`/web/pair/mint`, loopback + root credential only).
+- Device tokens are the only bearer credential accepted cross-origin. They live per server instance in memory as SHA-256 digests, age out after thirty days, and die on server restart with explicit re-pairing. Signing out or calling `/web/device/revoke` revokes a device immediately — including closing every live event stream it could be listening on.
+- The **root administrative key is server-local in every form**: bearer, cookie, and login all reject it unless the request Host is the machine's own loopback address. Tunnel connections all arrive from loopback sockets, so the Host header — never the peer address — is what proves server-local.
+- Event streams run over WebSocket with **single-use thirty-second tickets** minted by an authenticated POST. The device token never appears in any URL, a leaked ticket is never replayable, and unlike SSE the stream passes through buffering proxies and tunnels intact.
+- User-chosen pairing secrets are validated with zxcvbn (dictionaries, keyboard walks, repeats) since a guessable secret on a public tunnel is one casual guess away from a full shell. Passing secrets on the command line is refused because process lists and shell history are world-readable; use the `AI_ID_PASSWORD` environment variable or the generated key.
+- The canonical hosted frontend (`https://ai-ide-psi.vercel.app`, override with `AI_ID_HOSTED_URL`) is a static shell: after pairing, the browser connects directly to your machine through the tunnel. Nothing is relayed through the host, and re-targeting an existing pairing to a different machine requires explicit confirmation showing both hostnames.
+
 ## Security posture
 
 AI-IDE is a single-user trusted-operator control plane. Any valid web session can open arbitrary project folders on the server and run coding agents there. Do not expose it as multi-user shared hosting. Put it behind TLS and authentication-aware networking, keep the access key private, and use a firewall or private network/VPN for remote access. Direct loopback users can use one-click local sign-in; proxied or non-loopback deployments must use the access key.
