@@ -83,6 +83,11 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
             }
             localStorage.setItem(PAIR_CONNECT_KEY, endpoint);
             localStorage.setItem(PAIR_TOKEN_KEY, value.deviceToken);
+            // Machine and project lists loaded at startup raced the async
+            // redemption and cached empty or failed results: now that a
+            // credential exists, both must read again.
+            window.dispatchEvent(new Event("monocode:remote-machines"));
+            window.dispatchEvent(new Event("monocode:remote-projects-changed"));
           } catch {
             // Redemption failure leaves everything exactly as it was — the
             // existing pairing survives untouched and the link can be
@@ -113,6 +118,7 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
               // fires — the server-injected path never needed one because the
               // value existed before the first render.
               window.dispatchEvent(new Event("monocode:remote-projects-changed"));
+              window.dispatchEvent(new Event("monocode:remote-machines"));
             }
           } finally {
             clearTimeout(timeout);
