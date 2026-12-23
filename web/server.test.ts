@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { brotliCompressSync } from "node:zlib";
@@ -296,4 +296,57 @@ test("rejects deceptive numeric hostnames for plaintext GitHub credential forwar
   expect(githubCredentialTransportAllowed(machine("http://127.evil.example:3000"))).toBe(false);
   expect(githubCredentialTransportAllowed(machine("http://127.1.2.3:3000"))).toBe(true);
   expect(githubCredentialTransportAllowed(machine("http://[::1]:3000"))).toBe(true);
+});
+
+test("honors exact accept-encoding q-values for compressed assets", async () => {
+  const none = await request("/assets/app-abcdef12.js", {
+    headers: { "accept-encoding": "br;q=0, gzip;q=0" },
+  });
+  expect(none.status).toBe(200);
+  expect(none.headers.get("content-encoding")).toBeNull();
+  expect(await none.text()).toBe("console.log('ai-id')");
+});
+
+test("does not serve a stale or escaped precompressed sibling", async () => {
+  const dist = join(root, "dist");
+  const source = join(dist, "assets", "fresh-abcdef12.js");
+  const compressed = `${source}.br`;
+  await writeFile(compressed, brotliCompressSync("stale"));
+  await writeFile(source, "console.log('fresh-current')");
+  await utimes(compressed, new Date(1_000), new Date(1_000));
+  await utimes(source, new Date(2_000), new Date(2_000));
+
+  const stale = await request("/assets/fresh-abcdef12.js", {
+    headers: { "accept-encoding": "br" },
+  });
+  expect(stale.status).toBe(200);
+  expect(await stale.text()).toBe("console.log('fresh-current')");
+
+  const escapedSource = join(dist, "assets", "escaped-abcdef12.js");
+  await writeFile(escapedSource, "console.log('inside-current')");
+  await writeFile(join(root, "outside-br"), brotliCompressSync("outside"));
+  await rm(`${escapedSource}.br`, { force: true });
+  await symlink(join(root, "outside-br"), `${escapedSource}.br`);
+  const escaped = await request("/assets/escaped-abcdef12.js", {
+    headers: { "accept-encoding": "br" },
+  });
+  expect(escaped.status).toBe(200);
+  expect(await escaped.text()).toBe("console.log('inside-current')");
+});
+
+test("rejects malformed encoded static paths and exposes asset etags without caching injected index html", async () => {
+  expect((await request("/assets/%E0%A4%A")).status).toBe(403);
+  const asset = await request("/assets/app-abcdef12.js", {
+    headers: { "accept-encoding": "identity" },
+  });
+  expect(asset.status).toBe(200);
+  const etag = asset.headers.get("etag");
+  expect(etag).toBeTruthy();
+  const cached = await request("/assets/app-abcdef12.js", {
+    headers: { "accept-encoding": "identity", "if-none-match": etag! },
+  });
+  expect(cached.status).toBe(304);
+  const index = await request("/");
+  expect(index.status).toBe(200);
+  expect(index.headers.get("etag")).toBeNull();
 });

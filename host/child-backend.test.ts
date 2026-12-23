@@ -317,3 +317,106 @@ setInterval(() => {}, 1000);
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+it("does not pass pairing or legacy web secrets into provider catalog commands", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "monocode-exec-env-"));
+  const file = join(directory, "provider.cjs");
+  writeFileSync(
+    file,
+    "console.log(process.env.AI_ID_PAIRING_SECRET || process.env.AI_ID_ACCESS_TOKEN || process.env.AIID_ACCESS_TOKEN ? 'leaked' : 'clean')",
+  );
+  process.env.AI_ID_PAIRING_SECRET = "pairing-secret";
+  process.env.AI_ID_ACCESS_TOKEN = "access-secret";
+  process.env.AIID_ACCESS_TOKEN = "legacy-access-secret";
+  const backend = new HostChildBackend();
+  try {
+    expect(await backend.invoke("harness_exec", {
+      command: file,
+      args: ["--version"],
+      binaryProvider: "codex",
+      binaryPath: file,
+      cwd: directory,
+    })).toBe("clean\n");
+  } finally {
+    await backend.close();
+    delete process.env.AI_ID_PAIRING_SECRET;
+    delete process.env.AI_ID_ACCESS_TOKEN;
+    delete process.env.AIID_ACCESS_TOKEN;
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("honors runtime provider binary overrides for resolution, exec validation, and spawn validation", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "monocode-binary-override-"));
+  const file = join(directory, "provider.cjs");
+  writeFileSync(file, "console.log('override-version')");
+  const backend = new HostChildBackend();
+  try {
+    expect(await backend.invoke("harness_runtime_binary_paths", {
+      paths: { codex: file, ignored: "/tmp/ignored" },
+    })).toEqual({ codex: file });
+    expect(await backend.invoke("harness_resolve_configured", {
+      provider: "codex",
+      binaryPath: file,
+    })).toEqual({ path: file });
+    expect(await backend.invoke("harness_exec", {
+      command: file,
+      args: ["--version"],
+      binaryProvider: "codex",
+      binaryPath: file,
+      cwd: directory,
+    })).toBe("override-version\n");
+    await expect(backend.invoke("harness_exec", {
+      command: join(directory, "other.cjs"),
+      args: ["--version"],
+      binaryProvider: "codex",
+      binaryPath: file,
+      cwd: directory,
+    })).rejects.toThrow("Unsupported headless catalog command");
+    await expect(backend.invoke("harness_spawn", {
+      sessionId: "override-mismatch",
+      command: process.execPath,
+      args: [],
+      cwd: directory,
+      binaryProvider: "codex",
+      binaryPath: file,
+    })).rejects.toThrow("validated binary");
+  } finally {
+    await backend.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("implements harness update claim, latest-version lookup, and validated self-update", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "monocode-harness-update-"));
+  const file = join(directory, "provider.cjs");
+  writeFileSync(
+    file,
+    "if (process.argv[2] !== 'update') process.exit(2); console.log('updated');",
+  );
+  const backend = new HostChildBackend();
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: unknown) => {
+    expect(String(url)).toBe("https://registry.npmjs.org/@openai/codex/latest");
+    return new Response(JSON.stringify({ version: "1.2.3" }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    expect(await backend.invoke("harness_update_check_claim")).toBe(true);
+    expect(await backend.invoke("harness_update_check_claim")).toBe(false);
+    expect(await backend.invoke("harness_latest_version", { provider: "codex" })).toBe("1.2.3");
+    await expect(backend.invoke("harness_update", {
+      command: join(directory, "other.cjs"),
+      binaryProvider: "codex",
+      binaryPath: file,
+    })).rejects.toThrow("not a resolved harness CLI");
+    await expect(backend.invoke("harness_update", {
+      command: file,
+      binaryProvider: "codex",
+      binaryPath: file,
+    })).resolves.toBeUndefined();
+  } finally {
+    globalThis.fetch = oldFetch;
+    await backend.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

@@ -1,9 +1,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import net, { createServer, type Server, type Socket } from "node:net";
-import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
-import { homedir, hostname } from "node:os";
+import http from "node:http";
+import https from "node:https";
+import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { homedir, hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { version } from "../package.json";
 import type { RemoteMachine, SshSetup } from "../src/features/connections/model/protocol";
@@ -11,6 +13,7 @@ import unixBootstrapTemplate from "./remote_bootstrap.sh";
 import windowsBootstrapTemplate from "./remote_bootstrap.ps1";
 import windowsAcl from "./windows-acl.ps1";
 import type { HostPackages } from "./host-packages";
+import { writeFileDurably } from "./durable";
 
 export type StoredMachine = {
   id: string;
@@ -24,8 +27,10 @@ export type StoredMachine = {
 type Machine = RemoteMachine;
 type TunnelState = {
   child: ChildProcess;
-  port: number;
+  endpoint: string;
   stderr: string;
+  socketDirectory?: string;
+  cleaned?: boolean;
 };
 
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
@@ -335,11 +340,7 @@ export class WebConnections {
   }
 
   private async save(): Promise<void> {
-    const rows = [...this.machines.values()];
-    const temp = `${this.file}.${process.pid}.${Date.now()}.tmp`;
-    await writeFile(temp, JSON.stringify(rows, null, 2), { mode: 0o600 });
-    await chmod(temp, 0o600);
-    await rename(temp, this.file);
+    writeFileDurably(this.file, JSON.stringify([...this.machines.values()], null, 2));
   }
 
   list(): Machine[] {
@@ -415,46 +416,80 @@ export class WebConnections {
     method: string,
     params: unknown,
   ): Promise<any> {
-    const controller = new AbortController();
-    const timeout = setTimeout(
-      () => controller.abort(),
-      method === "text.prompt" ? 130_000 : 30_000,
-    );
+    const timeoutMs = method === "text.prompt" ? 130_000 : 30_000;
     try {
-      const response = await fetch(`${endpoint}/rpc`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ version: 1, environmentId, method, params }),
-        signal: controller.signal,
+      return await new Promise((resolvePromise, rejectPromise) => {
+        let transport: typeof http | typeof https = http;
+        let options: http.RequestOptions;
+        if (endpoint.startsWith("unix://")) {
+          let socketPath: string;
+          try {
+            socketPath = decodeURIComponent(endpoint.slice("unix://".length));
+          } catch {
+            rejectPromise(new Error("Invalid host tunnel endpoint"));
+            return;
+          }
+          options = { socketPath, path: "/rpc" };
+        } else {
+          let url: URL;
+          try {
+            url = new URL(`${endpoint}/rpc`);
+          } catch {
+            rejectPromise(new Error("Invalid host URL"));
+            return;
+          }
+          transport = url.protocol === "https:" ? https : http;
+          options = {
+            protocol: url.protocol,
+            hostname: url.hostname,
+            port: url.port,
+            path: url.pathname,
+          };
+        }
+        const request = transport.request({
+          ...options,
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+        }, (response) => {
+          const chunks: Buffer[] = [];
+          let size = 0;
+          response.on("data", (chunk: Buffer) => {
+            size += chunk.byteLength;
+            if (size <= MAX_RESPONSE_BYTES) chunks.push(chunk);
+          });
+          response.on("end", () => {
+            if (size > MAX_RESPONSE_BYTES) {
+              rejectPromise(new Error("Host response is too large"));
+              return;
+            }
+            try {
+              const body = Buffer.concat(chunks).toString("utf8");
+              const value = JSON.parse(body) as { result?: unknown; error?: string };
+              if (value.error) throw new Error(`Host rejected request: ${value.error}`);
+              if ((response.statusCode ?? 0) < 200 || (response.statusCode ?? 0) >= 300)
+                throw new Error(`Host returned HTTP ${response.statusCode}`);
+              if (!("result" in value)) throw new Error("Invalid host response");
+              resolvePromise(value.result);
+            } catch (error) {
+              rejectPromise(error);
+            }
+          });
+        });
+        request.setTimeout(timeoutMs, () => {
+          request.destroy(Object.assign(new Error("The host request did not complete. Retry to confirm its result."), { name: "AbortError" }));
+        });
+        request.on("error", rejectPromise);
+        request.end(JSON.stringify({ version: 1, environmentId, method, params }));
       });
-      const reader = response.body?.getReader();
-      if (!reader) throw new Error("Invalid host response");
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        size += value.byteLength;
-        if (size > MAX_RESPONSE_BYTES) throw new Error("Host response is too large");
-        chunks.push(value);
-      }
-      const body = Buffer.concat(chunks).toString("utf8");
-      const value = JSON.parse(body) as { result?: unknown; error?: string };
-      if (value.error) throw new Error(`Host rejected request: ${value.error}`);
-      if (!response.ok) throw new Error(`Host returned HTTP ${response.status}`);
-      if (!("result" in value)) throw new Error("Invalid host response");
-      return value.result;
     } catch (error) {
       if ((error as Error).name === "AbortError")
         throw new Error("The host request did not complete. Retry to confirm its result.");
-      if (error instanceof TypeError)
+      if (error instanceof TypeError || (error as NodeJS.ErrnoException).code)
         throw new Error("Machine is unreachable. Check the host and SSH tunnel, then reconnect.");
       throw error;
-    } finally {
-      clearTimeout(timeout);
     }
   }
 
@@ -770,7 +805,7 @@ export class WebConnections {
       ssh: { target, port, remotePort: info.port },
     };
     await this.startTunnel(machine, true, job);
-    machine.endpoint = `http://127.0.0.1:${this.tunnels.get(machine.id)!.port}`;
+    machine.endpoint = this.tunnels.get(machine.id)!.endpoint;
     const publicValue = await this.upsert(machine);
     await this.request<{ protocolVersion: number }>(machine.id, "environment.describe", {});
     return publicValue;
@@ -789,10 +824,33 @@ export class WebConnections {
     return port;
   }
 
+  private cleanupTunnelSocket(tunnel: TunnelState): void {
+    if (tunnel.cleaned) return;
+    tunnel.cleaned = true;
+    if (tunnel.socketDirectory) rmSync(tunnel.socketDirectory, { recursive: true, force: true });
+  }
+
   private async startTunnel(machine: StoredMachine, interactive = false, job?: SshJob): Promise<TunnelState> {
     if (!machine.ssh) throw new Error("This connection does not use SSH");
     this.stopTunnel(machine.id);
-    const port = await this.freePort();
+    // Unix streamlocal forwarding avoids the reserve/close/rebind TCP race:
+    // another local user cannot claim a socket inside this private directory.
+    const useUnixSocket = process.platform !== "win32";
+    let endpoint: string;
+    let forward: string;
+    let socketDirectory: string | undefined;
+    let socketPath: string | undefined;
+    let port: number | undefined;
+    if (useUnixSocket) {
+      socketDirectory = mkdtempSync(join(tmpdir(), "ai-id-ssh-"));
+      socketPath = join(socketDirectory, "s");
+      endpoint = `unix://${encodeURIComponent(socketPath)}`;
+      forward = `${socketPath}:127.0.0.1:${machine.ssh.remotePort}`;
+    } else {
+      port = await this.freePort();
+      endpoint = `http://127.0.0.1:${port}`;
+      forward = `127.0.0.1:${port}:127.0.0.1:${machine.ssh.remotePort}`;
+    }
     let closeAskpass: (() => void) | undefined;
     let env: NodeJS.ProcessEnv = {};
     if (interactive && job) {
@@ -800,13 +858,19 @@ export class WebConnections {
       env = askpass.env;
       closeAskpass = askpass.close;
     }
+    const state: TunnelState = {
+      child: undefined as unknown as ChildProcess,
+      endpoint,
+      stderr: "",
+      socketDirectory,
+    };
     const child = spawn(
       "ssh",
       [
         ...sshArgs(machine.ssh.target, machine.ssh.port, interactive),
         "-N",
         "-L",
-        `127.0.0.1:${port}:127.0.0.1:${machine.ssh.remotePort}`,
+        forward,
         "--",
         machine.ssh.target,
       ],
@@ -815,22 +879,29 @@ export class WebConnections {
         env: { ...process.env, ...env, LC_ALL: "C" },
       },
     );
-    let stderr = "";
+    state.child = child;
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk) => {
-      stderr = `${stderr}${chunk}`.slice(-8192);
+      state.stderr = `${state.stderr}${chunk}`.slice(-8192);
     });
+    child.once("exit", () => this.cleanupTunnelSocket(state));
     const deadline = Date.now() + (interactive ? 150_000 : 20_000);
     while (Date.now() < deadline) {
       if (job?.cancelled) {
         child.kill();
+        this.cleanupTunnelSocket(state);
+        closeAskpass?.();
         throw new Error("Connection cancelled");
       }
       if (child.exitCode !== null) {
-        throw new Error(`SSH connection failed: ${stderr.trim()}. Open Settings → Connections and reconnect to check access.`);
+        this.cleanupTunnelSocket(state);
+        closeAskpass?.();
+        throw new Error(`SSH connection failed: ${state.stderr.trim()}. Open Settings → Connections and reconnect to check access.`);
       }
       const connected = await new Promise<boolean>((resolve) => {
-        const socket = netConnect(port);
+        const socket = socketPath
+          ? net.connect({ path: socketPath })
+          : netConnect(port!);
         socket.once("connect", () => {
           socket.end();
           resolve(true);
@@ -843,13 +914,13 @@ export class WebConnections {
       });
       if (connected) {
         closeAskpass?.();
-        const state: TunnelState = { child, port, stderr };
         this.tunnels.set(machine.id, state);
         return state;
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     child.kill();
+    this.cleanupTunnelSocket(state);
     closeAskpass?.();
     throw new Error("SSH timed out. Open Settings → Connections and reconnect to authenticate.");
   }
@@ -857,11 +928,11 @@ export class WebConnections {
   private async tunnelEndpoint(machineId: string, machine: StoredMachine): Promise<string> {
     const existingTunnel = this.tunnels.get(machineId);
     if (existingTunnel && existingTunnel.child.exitCode === null)
-      return `http://127.0.0.1:${existingTunnel.port}`;
+      return existingTunnel.endpoint;
     const pending = this.reconnecting.get(machineId);
     if (pending) return pending;
     const task = this.startTunnel(machine)
-      .then((tunnel) => `http://127.0.0.1:${tunnel.port}`)
+      .then((tunnel) => tunnel.endpoint)
       .finally(() => {
         this.reconnecting.delete(machineId);
       });
@@ -873,6 +944,7 @@ export class WebConnections {
     const tunnel = this.tunnels.get(machineId);
     if (!tunnel) return;
     tunnel.child.kill();
+    this.cleanupTunnelSocket(tunnel);
     this.tunnels.delete(machineId);
   }
 

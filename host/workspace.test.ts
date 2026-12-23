@@ -1,10 +1,13 @@
 import { afterEach, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -338,4 +341,18 @@ it("stages selected host diff content without replacing the working file", async
   await expect(
     hostGitAction(root, "stageContents", "../escape", undefined, "x"),
   ).rejects.toThrow("outside");
+});
+
+
+it("writes host files atomically and preserves permissions", async () => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "monocode-host-write-")));
+  roots.push(root);
+  const file = join(root, "script.sh");
+  writeFileSync(file, "before\n", { mode: 0o750 });
+  chmodSync(file, 0o750);
+  await writeHostFile(root, "script.sh", "before\n", "after\n");
+  expect(await readHostFile(root, "script.sh")).toBe("after\n");
+  if (process.platform !== "win32")
+    expect(statSync(file).mode & 0o777).toBe(0o750);
+  expect(readdirSync(root).filter((name) => name.includes(".monocode-"))).toEqual([]);
 });

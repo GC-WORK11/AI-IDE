@@ -11,6 +11,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveProvider } from "./process";
+import { resetLoginShellEnvironmentForTest } from "./login-shell-env";
+
 
 it.each(["cursor", "pi", "fx"] as const)(
   "does not execute an unrelated ambiguous %s binary while resolving providers",
@@ -120,6 +122,33 @@ it.runIf(process.platform !== "win32")(
       expect(await resolveProvider("cursor")).toBe(candidate);
       expect(existsSync(sentinel)).toBe(false);
     } finally {
+      vi.unstubAllEnvs();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+);
+
+
+it.runIf(process.platform !== "win32")(
+  "resolves providers from interactive login-shell PATH entries",
+  async () => {
+    const directory = mkdtempSync(join(tmpdir(), "monocode-login-path-"));
+    const bin = join(directory, "nvm-shim-bin");
+    mkdirSync(bin, { recursive: true });
+    const candidate = join(bin, "codex");
+    writeFileSync(candidate, "#!/bin/sh\nexit 0\n");
+    chmodSync(candidate, 0o755);
+    const shell = join(directory, "fake-shell");
+    writeFileSync(shell, "#!/bin/sh\nprintf 'PATH=%s\\n' \"$MONOCODE_TEST_LOGIN_PATH\"\n");
+    chmodSync(shell, 0o755);
+    vi.stubEnv("PATH", "/definitely/missing");
+    vi.stubEnv("SHELL", shell);
+    vi.stubEnv("MONOCODE_TEST_LOGIN_PATH", bin);
+    resetLoginShellEnvironmentForTest();
+    try {
+      expect(await resolveProvider("codex")).toBe(candidate);
+    } finally {
+      resetLoginShellEnvironmentForTest();
       vi.unstubAllEnvs();
       rmSync(directory, { recursive: true, force: true });
     }

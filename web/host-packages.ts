@@ -1,8 +1,9 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
+import { version } from "../package.json";
 
 const HEX = /^[0-9a-f]{64}$/;
 const PACKAGE_NAME = /^monocode-host-(?:darwin|linux|win32)-(?:arm64|x64)\.(?:tar\.gz|zip)$/;
@@ -13,18 +14,42 @@ export type HostPackageManifest = {
   artifacts: Record<string, { file: string; sha256: string }>;
 };
 
+const REQUIRED_TARGETS = [
+  "linux-x64",
+  "linux-arm64",
+  "darwin-x64",
+  "darwin-arm64",
+  "win32-x64",
+  "win32-arm64",
+] as const;
+
+type Verified = { mtimeMs: number; size: number; sha256: string; expected: string };
+
 export class HostPackages {
   private constructor(
     private readonly directory: string,
     private manifest: HostPackageManifest,
   ) {}
 
+  private readonly verified = new Map<string, Promise<Verified>>();
+
   private static async readManifest(directory: string): Promise<HostPackageManifest> {
     const manifest: HostPackageManifest = JSON.parse(await readFile(join(directory, "host-packages.json"), "utf8"));
     if (!manifest || typeof manifest.version !== "string" || !manifest.artifacts)
       throw new Error("Invalid host package manifest");
-    for (const artifact of Object.values(manifest.artifacts)) {
-      if (!PACKAGE_NAME.test(artifact.file) || !HEX.test(artifact.sha256))
+    if (manifest.version !== version)
+      throw new Error(`Host package manifest version ${manifest.version} does not match AI-IDE ${version}`);
+    for (const target of REQUIRED_TARGETS) {
+      if (!manifest.artifacts[target])
+        throw new Error(`Host package manifest is incomplete; missing ${target}. Build with npm run host:package -- --all.`);
+    }
+    for (const [target, artifact] of Object.entries(manifest.artifacts)) {
+      const extension = target.startsWith("win32-") ? "zip" : "tar.gz";
+      if (
+        artifact.file !== `monocode-host-${target}.${extension}` ||
+        !PACKAGE_NAME.test(artifact.file) ||
+        !HEX.test(artifact.sha256)
+      )
         throw new Error("Invalid host package manifest entry");
     }
     return manifest;
@@ -83,6 +108,29 @@ export class HostPackages {
     };
   }
 
+  private async verify(file: string, expected: string): Promise<Verified> {
+    const path = join(this.directory, file);
+    const info = await stat(path);
+    if (!info.isFile()) throw new Error("Host package is not a file");
+    const key = `${path}:${expected}`;
+    const cachedPromise = this.verified.get(key);
+    if (cachedPromise) {
+      const cached = await cachedPromise.catch(() => undefined);
+      if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size)
+        return cached;
+    }
+    const next = (async () => {
+      const hash = createHash("sha256");
+      for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+      const sha256 = hash.digest("hex");
+      if (sha256 !== expected) throw new Error(`Host package checksum mismatch for ${file}`);
+      return { mtimeMs: info.mtimeMs, size: info.size, sha256, expected };
+    })();
+    this.verified.set(key, next);
+    if (this.verified.size > 32) this.verified.delete(this.verified.keys().next().value!);
+    return next;
+  }
+
   private async serve(
     manifest: HostPackageManifest,
     prefix: string,
@@ -95,25 +143,40 @@ export class HostPackages {
         response.writeHead(404).end();
         return;
       }
-      const file = url.pathname.slice(prefix.length);
+      let file = decodeURIComponent(url.pathname.slice(prefix.length));
+      const checksum = file.endsWith(".sha256");
+      if (checksum) file = file.slice(0, -".sha256".length);
       const artifact = Object.values(manifest.artifacts).find((entry) => entry.file === file);
       if (!artifact) {
         response.writeHead(404).end();
         return;
       }
-      const path = join(this.directory, artifact.file);
-      const info = await stat(path);
+      if (checksum) {
+        const body = `${artifact.sha256}  ${artifact.file}\n`;
+        response.writeHead(200, {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Content-Length": Buffer.byteLength(body),
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        });
+        response.end(request.method === "GET" ? body : undefined);
+        return;
+      }
+      const verified = await this.verify(artifact.file, artifact.sha256);
       response.writeHead(200, {
         "Content-Type": "application/octet-stream",
-        "Content-Length": info.size,
+        "Content-Length": verified.size,
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
       });
       if (request.method === "HEAD") response.end();
-      else createReadStream(path).pipe(response);
-    } catch {
-      if (!response.headersSent) response.writeHead(404).end();
-      else response.destroy();
+      else createReadStream(join(this.directory, artifact.file)).pipe(response);
+    } catch (error) {
+      if (!response.headersSent) {
+        response.writeHead(500, { "Cache-Control": "no-store" }).end(
+          error instanceof Error ? error.message : "Host package failed",
+        );
+      } else response.destroy();
     }
   }
 }

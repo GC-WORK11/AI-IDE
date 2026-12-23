@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { WebSocketServer } from "ws";
-import { createReadStream, existsSync } from "node:fs";
-import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { mkdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
@@ -25,6 +25,7 @@ import {
 import { version } from "../package.json";
 import { WebConnections, type StoredMachine } from "./connections";
 import { HostPackages } from "./host-packages";
+import { writeFileDurably } from "./durable";
 
 const MAX_BODY = 16 * 1024 * 1024;
 const COOKIE = "ai_id_session";
@@ -170,19 +171,9 @@ class GithubAuthStore {
     return this.enqueue(async () => {
       if (expectedRevision !== undefined && expectedRevision !== this.revision)
         return false;
-      const temp = `${this.file}.${process.pid}.${Date.now()}.tmp`;
-      await writeFile(temp, JSON.stringify(credential), { mode: 0o600 });
-      if (expectedRevision !== undefined && expectedRevision !== this.revision) {
-        await rm(temp, { force: true });
-        return false;
-      }
+      if (expectedRevision !== undefined && expectedRevision !== this.revision) return false;
       this.revision++;
-      try {
-        await rename(temp, this.file);
-      } catch (error) {
-        await rm(temp, { force: true });
-        throw error;
-      }
+      writeFileDurably(this.file, JSON.stringify(credential));
       this.credential = credential;
       return true;
     });
@@ -300,10 +291,7 @@ async function loadProviderCredentials(dataDir: string): Promise<Record<string, 
 }
 
 async function saveProviderCredentials(dataDir: string, rows: Record<string, string>): Promise<void> {
-  const file = join(dataDir, "provider-credentials.json");
-  const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(temp, JSON.stringify(rows), { mode: 0o600 });
-  await rename(temp, file);
+  writeFileDurably(join(dataDir, "provider-credentials.json"), JSON.stringify(rows));
 }
 
 
@@ -426,7 +414,7 @@ async function webDevice(store: HostStore, dataDir: string): Promise<{ token: st
     // can issue itself a replacement device credential locally.
   }
   const device = store.issueDevice("AI-IDE web server");
-  await writeFile(file, JSON.stringify({ id: device.id, token: device.token }), { mode: 0o600 });
+  writeFileDurably(file, JSON.stringify({ id: device.id, token: device.token }));
   return { token: device.token };
 }
 
@@ -444,7 +432,7 @@ async function accessToken(dataDir: string): Promise<{ token: string; generated:
     // Generate below.
   }
   const token = randomBytes(32).toString("base64url");
-  await writeFile(file, `${token}\n`, { mode: 0o600 });
+  writeFileDurably(file, `${token}\n`);
   return { token, generated: true };
 }
 
@@ -780,6 +768,43 @@ const HOST_WORKSPACE_DIRECT_COMMANDS = new Set([
   "github_star_monocode",
 ]);
 
+function encodingAccepted(request: IncomingMessage, encoding: "br" | "gzip"): boolean {
+  const header = String(request.headers["accept-encoding"] ?? "");
+  let wildcard = false;
+  for (const entry of header.split(",")) {
+    const [token, ...parameters] = entry.trim().toLowerCase().split(";").map((part) => part.trim());
+    let q = 1;
+    for (const parameter of parameters) {
+      const [name, value] = parameter.split("=", 2).map((part) => part.trim());
+      if (name === "q") q = Number(value);
+    }
+    if (!(q > 0)) continue;
+    if (token === encoding) return true;
+    if (token === "*") wildcard = true;
+  }
+  return wildcard;
+}
+
+const COMPRESSIBLE_STATIC = new Set([".html", ".js", ".mjs", ".css", ".json", ".map", ".svg", ".txt", ".wasm"]);
+const MAX_DYNAMIC_COMPRESS_BYTES = 24 * 1024 * 1024;
+const staticCompressionCache = new Map<string, Buffer>();
+
+function compressedStatic(file: string, info: { mtimeMs: number; size: number }, encoding: "br" | "gzip", input: Buffer): Buffer {
+  const key = `${file}:${info.mtimeMs}:${info.size}:${encoding}`;
+  const cached = staticCompressionCache.get(key);
+  if (cached) {
+    staticCompressionCache.delete(key);
+    staticCompressionCache.set(key, cached);
+    return cached;
+  }
+  const value = encoding === "br"
+    ? brotliCompressSync(input, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } })
+    : gzipSync(input);
+  staticCompressionCache.set(key, value);
+  if (staticCompressionCache.size > 32) staticCompressionCache.delete(staticCompressionCache.keys().next().value!);
+  return value;
+}
+
 const indexHtmlCache = new Map<string, {
   key: string;
   body: Buffer;
@@ -794,7 +819,17 @@ async function serveStatic(
   bootstrap: WebBootstrap,
 ): Promise<void> {
   const url = new URL(request.url ?? "/", "http://local");
-  let pathname = decodeURIComponent(url.pathname);
+  let pathname: string;
+  try {
+    pathname = decodeURIComponent(url.pathname);
+  } catch {
+    response.writeHead(403).end();
+    return;
+  }
+  if (pathname.includes("\0")) {
+    response.writeHead(403).end();
+    return;
+  }
   if (pathname === "/") pathname = "/index.html";
   const normalized = normalize(pathname).replace(/^([/\\])+/, "");
   let file = resolve(root, normalized);
@@ -818,22 +853,33 @@ async function serveStatic(
     return;
   }
   file = canonicalFile;
+  info = await stat(file).catch(() => undefined);
+  if (!info?.isFile()) {
+    response.writeHead(404).end("Not found");
+    return;
+  }
   const type = MIME[extname(file).toLowerCase()] ?? "application/octet-stream";
   const immutable = /\/assets\/[^/]+-[A-Za-z0-9_-]{8,}\.[^/]+$/.test(file);
+  const etag = `W/"${info.size.toString(16)}-${Math.floor(info.mtimeMs).toString(16)}"`;
   const headers: Record<string, string> = {
     "Content-Type": type,
     "Cache-Control": immutable ? "public, max-age=31536000, immutable" : file.endsWith("index.html") ? "no-cache" : "public, max-age=3600",
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "Cross-Origin-Resource-Policy": "same-origin",
+    ...(file.endsWith("index.html") ? {} : { ETag: etag }),
   };
+  if (!file.endsWith("index.html") && request.headers["if-none-match"] === etag) {
+    response.writeHead(304, headers).end();
+    return;
+  }
   if (file.endsWith("index.html")) {
     const cacheKey = `${file}:${info.mtimeMs}:${JSON.stringify(bootstrap)}`;
     let cached = indexHtmlCache.get(file);
     if (cached?.key !== cacheKey) {
       const html = (await readFile(file, "utf8")).replace(
         "</head>",
-        `<script>window.__AI_ID_BOOTSTRAP__=${JSON.stringify(bootstrap).replace(/</g, "\\u003c")}</script></head>`,
+        `<script>window.__AI_ID_BOOTSTRAP__=${JSON.stringify(bootstrap).replace(/</g, "\u003c")}</script></head>`,
       );
       const body = Buffer.from(html);
       cached = {
@@ -847,39 +893,57 @@ async function serveStatic(
       indexHtmlCache.clear();
       indexHtmlCache.set(file, cached);
     }
-    const encoding = request.headers["accept-encoding"] ?? "";
-    const encoded = encoding.includes("br")
+    const encoded = encodingAccepted(request, "br")
       ? ["br", cached.br] as const
-      : encoding.includes("gzip")
+      : encodingAccepted(request, "gzip")
         ? ["gzip", cached.gzip] as const
         : null;
     response.writeHead(200, {
       ...headers,
-      ...(encoded ? { "Content-Encoding": encoded[0] } : {}),
+      ...(encoded ? { "Content-Encoding": encoded[0], Vary: "Accept-Encoding" } : {}),
       "Content-Length": encoded ? encoded[1].length : cached.body.length,
     });
     if (request.method !== "HEAD") response.end(encoded ? encoded[1] : cached.body);
     else response.end();
     return;
   }
-  const encoding = request.headers["accept-encoding"] ?? "";
-  let selected = file;
+
+  const extension = extname(file).toLowerCase();
+  const compressible = COMPRESSIBLE_STATIC.has(extension) && info.size <= MAX_DYNAMIC_COMPRESS_BYTES;
   const compressedCandidates = [
-    ...(encoding.includes("br") ? [["br", `${file}.br`] as const] : []),
-    ...(encoding.includes("gzip") ? [["gzip", `${file}.gz`] as const] : []),
+    ...(compressible && encodingAccepted(request, "br") ? [["br", `${file}.br`] as const] : []),
+    ...(compressible && encodingAccepted(request, "gzip") ? [["gzip", `${file}.gz`] as const] : []),
   ];
   for (const [contentEncoding, candidate] of compressedCandidates) {
     const canonical = await realpath(candidate).catch(() => undefined);
-    if (!canonical || !canonical.startsWith(canonicalRoot + sep) || !existsSync(canonical)) continue;
-    selected = canonical;
+    if (!canonical || !canonical.startsWith(canonicalRoot + sep)) continue;
+    const prepared = await stat(canonical).catch(() => undefined);
+    if (!prepared?.isFile() || prepared.mtimeMs < info.mtimeMs) continue;
     headers["Content-Encoding"] = contentEncoding;
     headers.Vary = "Accept-Encoding";
-    break;
+    headers["Content-Length"] = String(prepared.size);
+    response.writeHead(200, headers);
+    if (request.method === "HEAD") response.end();
+    else createReadStream(canonical).pipe(response);
+    return;
   }
-  headers["Content-Length"] = String((await stat(selected)).size);
+
+  if (compressible && (encodingAccepted(request, "br") || encodingAccepted(request, "gzip"))) {
+    const contentEncoding = encodingAccepted(request, "br") ? "br" as const : "gzip" as const;
+    const body = compressedStatic(file, info, contentEncoding, await readFile(file));
+    headers["Content-Encoding"] = contentEncoding;
+    headers.Vary = "Accept-Encoding";
+    headers["Content-Length"] = String(body.length);
+    response.writeHead(200, headers);
+    response.end(request.method === "HEAD" ? undefined : body);
+    return;
+  }
+
+  headers["Content-Length"] = String(info.size);
+  if (compressible) headers.Vary = "Accept-Encoding";
   response.writeHead(200, headers);
   if (request.method === "HEAD") response.end();
-  else createReadStream(selected).pipe(response);
+  else createReadStream(file).pipe(response);
 }
 
 function loopbackBindHost(host: string): boolean {
@@ -1310,7 +1374,7 @@ export async function startWebServer(options: {
       case "take_window_transfer":
         return null;
       case "harness_runtime_binary_paths":
-        return {};
+        return host.backend.invoke(command, args);
       case "app_cli_path":
         return process.execPath;
       case "ai_id_provider_credentials_status":
@@ -1345,8 +1409,11 @@ export async function startWebServer(options: {
     if (command === "harness_kill_all") return null;
 
     if (
-      (command.startsWith("harness_resolve_") && command !== "harness_resolve_configured") ||
+      command.startsWith("harness_resolve_") ||
       command === "harness_exec" ||
+      command === "harness_update" ||
+      command === "harness_latest_version" ||
+      command === "harness_update_check_claim" ||
       command === "harness_free_port" ||
       command === "harness_http" ||
       command === "harness_sse_open" ||
