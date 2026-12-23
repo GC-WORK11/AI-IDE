@@ -613,7 +613,10 @@ function projectSessionChoice(
   cwd: string,
 ): { harness: HarnessId; model?: string } {
   const project = loadProjectProviderSettings(cwd);
-  const seedHarness = seed?.harness ?? "claude";
+  // No seed means no prior context to inherit — the fresh-device default
+  // belongs to the same provider choice a default session would make, not
+  // a hardcoded harness.
+  const seedHarness = seed?.harness ?? defaultSessionChoice(cwd).harness;
   const harness = firstEnabledHarness(
     cwd,
     project.defaultHarness ?? seedHarness,
