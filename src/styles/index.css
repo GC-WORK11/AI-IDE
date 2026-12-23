@@ -4373,4 +4373,68 @@ html.ai-id-web .window-controls {
   html.ai-id-web [data-composer-box] {
     max-width: calc(100vw - 16px);
   }
+
+  /* Mobile layout pass: the desktop rail collapses to an overlay so the
+     workspace owns the narrow viewport; surfaces go liquid-glass so the
+     layering still reads; touch targets grow to finger size. */
+  html.ai-id-web nav[aria-label="Projects"] {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 60;
+    width: min(84vw, 320px);
+    transform: translateX(-100%);
+    transition: transform 180ms ease;
+    background: color-mix(in srgb, hsl(240 6% 10%) 72%, transparent);
+    backdrop-filter: blur(28px) saturate(1.5);
+    -webkit-backdrop-filter: blur(28px) saturate(1.5);
+    border-right: 1px solid hsl(0 0% 100% / 0.09);
+    box-shadow: 0 24px 80px rgb(0 0 0 / 0.5);
+  }
+
+  html.ai-id-web nav[aria-label="Projects"]:focus-within,
+  html.ai-id-web nav[aria-label="Projects"][data-mobile-open="true"] {
+    transform: translateX(0);
+  }
+
+  html.ai-id-web aside {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 55;
+    width: min(88vw, 340px);
+    transform: translateX(-100%);
+    transition: transform 180ms ease;
+    background: color-mix(in srgb, hsl(240 6% 9%) 78%, transparent);
+    backdrop-filter: blur(24px) saturate(1.4);
+    -webkit-backdrop-filter: blur(24px) saturate(1.4);
+    border-right: 1px solid hsl(0 0% 100% / 0.08);
+  }
+
+  html.ai-id-web aside[data-mobile-open="true"],
+  html.ai-id-web aside:focus-within {
+    transform: translateX(0);
+  }
+
+  html.ai-id-web main {
+    width: 100vw;
+    max-width: 100vw;
+  }
+
+  html.ai-id-web button,
+  html.ai-id-web [role="button"] {
+    min-height: 40px;
+  }
+
+  html.ai-id-web textarea {
+    font-size: 16px; /* prevents iOS zoom-on-focus */
+  }
+
+  /* Liquid-glass treatment for floating surfaces */
+  html.ai-id-web [data-composer-box],
+  html.ai-id-web .inset-card,
+  html.ai-id-web .sidebar-glass {
+    background: color-mix(in srgb, hsl(240 6% 12%) 62%, transparent);
+    backdrop-filter: blur(22px) saturate(1.45);
+    -webkit-backdrop-filter: blur(22px) saturate(1.45);
+    border: 1px solid hsl(0 0% 100% / 0.09);
+  }
 }
