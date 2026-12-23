@@ -754,6 +754,10 @@ export async function unpairCurrentDevice(): Promise<void> {
       method: "POST",
       headers: { authorization: `Bearer ${pair.token}`, "X-AI-ID-Request": "1" },
       signal: controller.signal,
+      // keepalive lets the revocation outlive the page unload that sign-out
+      // navigation triggers; without it the browser cancels the request
+      // mid-flight and the device token stays valid server-side.
+      keepalive: true,
     }).catch(() => undefined);
   }
   clearPair();
