@@ -991,6 +991,10 @@ export async function startWebServer(options: {
     return expiry !== undefined && expiry > Date.now();
   };
   const closeEventClients = () => {
+    // Tickets minted before revocation would otherwise stay redeemable for
+    // their remaining seconds — a retired device could re-open the stream it
+    // just lost. They die with the credential that minted them.
+    eventTickets.clear();
     for (const client of [...wsClients]) {
       try {
         client.close();
