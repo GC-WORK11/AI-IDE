@@ -4560,3 +4560,22 @@ html.ai-id-web .mobile-drawer-scrim.visible {
 .ai-id-onboarding-go:hover {
   background: hsl(0 0% 100% / 0.2);
 }
+
+/* Close button pinned inside the mobile drawer's top corner. */
+@media (max-width: 700px) {
+  html.ai-id-web .mobile-drawer-close {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    z-index: 61;
+    width: 34px;
+    height: 34px;
+    display: grid;
+    place-items: center;
+    border-radius: 10px;
+    border: 1px solid hsl(0 0% 100% / 0.1);
+    background: hsl(240 6% 14% / 0.9);
+    color: hsl(0 0% 100% / 0.75);
+    cursor: pointer;
+  }
+}

@@ -174,6 +174,23 @@ if (window.matchMedia("(max-width: 700px)").matches) {
       scrimAttached = false;
     }
   };
+  const drawerClose = document.createElement("button");
+  drawerClose.className = "mobile-drawer-close";
+  drawerClose.setAttribute("aria-label", "Close sidebar");
+  drawerClose.innerHTML =
+    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+  drawerClose.addEventListener("click", closeDrawer);
+  let closeAttached = false;
+  const syncClose = () => {
+    const host = document.querySelector(".inset-rail-host");
+    if (host && !closeAttached) {
+      host.appendChild(drawerClose);
+      closeAttached = true;
+    } else if (!host && closeAttached) {
+      drawerClose.remove();
+      closeAttached = false;
+    }
+  };
   scrim.addEventListener("click", closeDrawer);
   // Standard mobile behavior: tapping a session thread navigates AND closes
   // the drawer — otherwise the overlay hides the result and the tap feels
@@ -188,11 +205,12 @@ if (window.matchMedia("(max-width: 700px)").matches) {
     },
     true,
   );
-  new MutationObserver(syncScrim).observe(document.body, {
+  new MutationObserver(() => { syncScrim(); syncClose(); }).observe(document.body, {
     childList: true,
     subtree: true,
   });
   syncScrim();
+  syncClose();
 }
 
 // First-run onboarding: one small card, three facts, one action. Shown once
