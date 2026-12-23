@@ -175,6 +175,19 @@ if (window.matchMedia("(max-width: 700px)").matches) {
     }
   };
   scrim.addEventListener("click", closeDrawer);
+  // Standard mobile behavior: tapping a session thread navigates AND closes
+  // the drawer — otherwise the overlay hides the result and the tap feels
+  // dead. Only session rows trigger this; sidebar buttons must not.
+  document.addEventListener(
+    "click",
+    (event) => {
+      const row = (event.target as HTMLElement | null)?.closest?.(
+        ".inset-rail-host aside li div[tabindex]",
+      );
+      if (row) window.setTimeout(closeDrawer, 120);
+    },
+    true,
+  );
   new MutationObserver(syncScrim).observe(document.body, {
     childList: true,
     subtree: true,
