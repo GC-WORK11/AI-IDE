@@ -182,7 +182,10 @@ if (window.matchMedia("(max-width: 700px)").matches) {
   drawerClose.addEventListener("click", closeDrawer);
   let closeAttached = false;
   const syncClose = () => {
-    const host = document.querySelector(".inset-rail-host");
+    // The rail host div exists whether or not the drawer is open — the aside
+    // is what unmounts. Gating on the host alone would pin the close button
+    // over the hamburger permanently and eat its taps.
+    const host = document.querySelector(".inset-rail-host:has(aside)");
     if (host && !closeAttached) {
       host.appendChild(drawerClose);
       closeAttached = true;
