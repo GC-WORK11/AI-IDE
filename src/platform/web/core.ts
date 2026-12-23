@@ -14,6 +14,15 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
     const connect = params.get("connect");
     const fragmentTokenRaw = /(?:^|[#&])access=([^&]+)/.exec(window.location.hash)?.[1];
     const fragmentToken = fragmentTokenRaw ? decodeURIComponent(fragmentTokenRaw) : undefined;
+    // Strip before anything else, synchronously: the one-time secret must
+    // not linger in the address bar, history, screenshots, or sync no matter
+    // what the pairing flow does next. The values already live in memory.
+    if (connect || fragmentTokenRaw) {
+      const cleaned = new URL(window.location.href);
+      cleaned.searchParams.delete("connect");
+      cleaned.hash = "";
+      history.replaceState(null, "", cleaned.pathname + cleaned.search);
+    }
     if (connect) {
       // Endpoint and key bind atomically — but nothing existing is destroyed
       // up front: a dead or malformed link must never take a working pairing
@@ -38,11 +47,19 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
       if (fragmentToken && endpoint) {
         pairingRedemption = (async () => {
           try {
-            const response = await fetch(`${endpoint}/web/pair/redeem`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json", "X-AI-ID-Request": "1" },
-              body: JSON.stringify({ secret: fragmentToken }),
-            });
+            const controller = new AbortController();
+            const redemptionTimeout = setTimeout(() => controller.abort(), 8_000);
+            let response: Response;
+            try {
+              response = await fetch(`${endpoint}/web/pair/redeem`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json", "X-AI-ID-Request": "1" },
+                body: JSON.stringify({ secret: fragmentToken }),
+                signal: controller.signal,
+              });
+            } finally {
+              clearTimeout(redemptionTimeout);
+            }
             if (!response.ok) return;
             const value = (await response.json()) as { deviceToken?: string };
             if (typeof value.deviceToken !== "string" || value.deviceToken.length === 0) return;
@@ -105,10 +122,6 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
           // launch project, like a fresh server with nothing to open.
         }
       })();
-    } else if (fragmentToken) {
-      // Same-origin pairing (the tunnel's own login flow handles the cookie);
-      // the key still never belongs in the address bar.
-      history.replaceState(null, "", window.location.pathname + window.location.search);
     }
   } catch {
     // Pairing is best-effort; the plain same-origin flow always remains.
@@ -621,7 +634,14 @@ export async function invoke<T>(
     ptyChain = run.catch(() => undefined);
     return run;
   }
-  return pairingRedemption.then(() => pairBootstrap).then(() => webInvoke<T>(command, args ?? {}));
+  // A dead endpoint must not wedge every invoke behind a redemption that
+  // never settles: after the ceiling the gate opens and the machine simply
+  // answers 401s, which surfaces as an ordinary connection failure.
+  const gate = Promise.race([
+    pairingRedemption.then(() => pairBootstrap),
+    new Promise<void>((resolvePromise) => setTimeout(resolvePromise, 10_000)),
+  ]);
+  return gate.then(() => webInvoke<T>(command, args ?? {}));
 }
 
 export function isTauri(): boolean {
