@@ -227,18 +227,20 @@ async function main() {
     : null;
 
   console.log("");
+  let qrcode = null;
   try {
-    const qrcode = require("qrcode");
-    const art = await qrcode.toString(link, { type: "terminal", small: true });
-    console.log(art);
+    qrcode = require("qrcode");
   } catch {
-    // The QR is a convenience; the link below is the real interface.
+    // The QR is a convenience; the links below are the real interface.
+  }
+  const shown = hostedLink ?? link;
+  if (qrcode) {
+    const art = await qrcode.toString(shown, { type: "terminal", small: true }).catch(() => null);
+    if (art) console.log(art);
   }
   console.log(`\x1b[1mAI-IDE is live.\x1b[0m`);
   console.log("");
   if (hostedLink) {
-    const hostedArt = await qrcode.toString(hostedLink, { type: "terminal", small: true }).catch(() => null);
-    if (hostedArt) console.log(hostedArt);
     console.log(`  Open or scan:  \x1b[36m${hostedLink}\x1b[0m`);
     console.log(`  Direct link:   ${link}`);
   } else {
