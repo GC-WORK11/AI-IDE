@@ -715,16 +715,18 @@ const BOOTSTRAP_DEPENDENT_LOCALS = new Set(["default_cwd", "home_dir"]);
 
 export async function unpairCurrentDevice(): Promise<void> {
   const pair = readPair();
+  // The revocation is fired, not awaited: a dead or malicious machine could
+  // otherwise hang the request forever and hold the local credential hostage
+  // precisely while the user is trying to drop it. Local state clears now;
+  // the server-side token dies when the call lands, or with the server.
   if (pair) {
-    try {
-      await fetch(`${pair.endpoint}/web/logout`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${pair.token}`, "X-AI-ID-Request": "1" },
-      });
-    } catch {
-      // Even unreachable, the local credential is dropped below: this device
-      // is unpaired either way, and the server-side token expires on restart.
-    }
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 3_000);
+    void fetch(`${pair.endpoint}/web/logout`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${pair.token}`, "X-AI-ID-Request": "1" },
+      signal: controller.signal,
+    }).catch(() => undefined);
   }
   clearPair();
 }

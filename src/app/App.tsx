@@ -1141,6 +1141,18 @@ export default function App(props: AppProps) {
   );
 }
 
+// A remembered project only counts as a launch target when it can actually
+// open: a remote path remembered under a previous machine pairing does not
+// resolve in this browser's registry after retargeting, and restoring it
+// strands the workspace on a dead machine instead of the freshly paired
+// server's launch project.
+function resolvableLastProjectPath(): string | null {
+  const path = lastProjectPath();
+  if (!path) return null;
+  if (isRemoteProjectPath(path) && !remoteProjectFor(path)) return null;
+  return path;
+}
+
 function Workspace({
   windowTransfer = null,
   resumed = null,
@@ -1152,7 +1164,7 @@ function Workspace({
     () =>
       windowTransfer?.projectCwd ??
       resumed?.projectCwd ??
-      lastProjectPath() ??
+      resolvableLastProjectPath() ??
       "~",
   );
   const [recents, setRecents] = useState(() =>
@@ -1161,7 +1173,7 @@ function Workspace({
       : loadRecents(),
   );
   const [seed] = useState(() => {
-    const cwd = lastProjectPath() ?? "~";
+    const cwd = resolvableLastProjectPath() ?? "~";
     const session = newDefaultSession(cwd);
     const tab = newTab(session.id);
     return { session, tab };
@@ -2803,7 +2815,7 @@ function Workspace({
   ]);
 
   useEffect(() => {
-    if (lastProjectPath()) return;
+    if (resolvableLastProjectPath()) return;
     void invoke<string>("default_cwd")
       .then((cwd) => {
         if (!looksLikeProject(cwd)) return;
