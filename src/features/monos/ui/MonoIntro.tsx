@@ -49,7 +49,7 @@ export function MonoIntroCard({ look, onCreate, onHide }: Props) {
           type="button"
           role="switch"
           aria-checked
-          aria-label="Show monos"
+          aria-label="Show agents"
           title="Hide agents from the rail. Turn them back on in Settings › Agents."
           onClick={() => {
             onHide();

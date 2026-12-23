@@ -4388,66 +4388,40 @@ html.ai-id-web .window-controls {
     font-size: 16px; /* prevents iOS zoom-on-focus */
   }
 
-  /* Hamburger-driven projects rail: the rail hides off-canvas until the
-     floating button opens it as a liquid-glass overlay. Scoped strictly to
-     nav[aria-label="Projects"] — the one element that is the app rail —
-     and driven by a class with real wired state. */
-  html.ai-id-web nav[aria-label="Projects"] {
+  /* Drawer presentation for the app's own session sidebar. The sidebar
+     mounts inside .inset-rail-host when the header toggle opens it — at
+     phone width it must overlay the workspace instead of squashing it.
+     :has(aside) is the open state, so no extra state wiring is needed. */
+  html.ai-id-web .inset-rail-host:has(aside) {
     position: fixed;
     inset: 0 auto 0 0;
     z-index: 60;
     width: min(84vw, 320px);
-    transform: translateX(-102%);
-    transition: transform 200ms ease;
-    background: color-mix(in srgb, hsl(240 6% 9%) 74%, transparent);
+    height: 100dvh;
+    background: color-mix(in srgb, hsl(240 6% 8%) 94%, transparent);
     backdrop-filter: blur(28px) saturate(1.5);
     -webkit-backdrop-filter: blur(28px) saturate(1.5);
     border-right: 1px solid hsl(0 0% 100% / 0.09);
     box-shadow: 0 24px 80px rgb(0 0 0 / 0.55);
+    animation: ai-id-drawer-in 200ms ease;
+    overflow-y: auto;
   }
 
-  html.ai-id-web.mobile-rail-open nav[aria-label="Projects"] {
-    transform: translateX(0);
+  html.ai-id-web .inset-rail-host:has(aside) > div,
+  html.ai-id-web .inset-rail-host:has(aside) aside {
+    width: 100% !important;
+    min-width: 0 !important;
   }
 
-  html.ai-id-web .mobile-hamburger {
-    position: fixed;
-    left: 10px;
-    bottom: 76px;
-    z-index: 70;
-    width: 44px;
-    height: 44px;
-    border-radius: 50%;
-    border: 1px solid hsl(0 0% 100% / 0.14);
-    background: color-mix(in srgb, hsl(240 6% 14%) 66%, transparent);
-    backdrop-filter: blur(20px) saturate(1.5);
-    -webkit-backdrop-filter: blur(20px) saturate(1.5);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    box-shadow: 0 8px 28px rgb(0 0 0 / 0.45);
+  @keyframes ai-id-drawer-in {
+    from { transform: translateX(-14px); opacity: 0.4; }
+    to { transform: translateX(0); opacity: 1; }
   }
 
-  html.ai-id-web .mobile-hamburger svg {
-    width: 20px;
-    height: 20px;
-    stroke: hsl(0 0% 100% / 0.85);
-  }
-
-  html.ai-id-web .mobile-rail-scrim {
-    position: fixed;
-    inset: 0;
-    z-index: 59;
-    background: rgb(0 0 0 / 0.4);
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 200ms ease;
-  }
-
-  html.ai-id-web.mobile-rail-open .mobile-rail-scrim {
-    opacity: 1;
-    pointer-events: auto;
+  /* The close-pane control otherwise sits flush against the screen edge
+     and clips the panel border on phones. */
+  html.ai-id-web main button[aria-label="Close pane"] {
+    margin-right: 8px;
   }
 
   /* Liquid-glass treatment for floating surfaces */
@@ -4459,4 +4433,99 @@ html.ai-id-web .window-controls {
     -webkit-backdrop-filter: blur(22px) saturate(1.45);
     border: 1px solid hsl(0 0% 100% / 0.09);
   }
+}
+
+/* Mobile drawer scrim — inserted by main.tsx only on phone widths while the
+   sidebar drawer is open; tapping it closes the drawer. */
+html.ai-id-web .mobile-drawer-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 59;
+  background: rgb(0 0 0 / 0.45);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+  opacity: 0;
+  transition: opacity 200ms ease;
+}
+
+html.ai-id-web .mobile-drawer-scrim.visible {
+  opacity: 1;
+}
+
+/* First-run onboarding card — liquid glass, centered, one action. */
+.ai-id-onboarding {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgb(0 0 0 / 0.5);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  animation: ai-id-onboard-in 240ms ease;
+}
+
+.ai-id-onboarding.leaving {
+  opacity: 0;
+  transition: opacity 240ms ease;
+}
+
+@keyframes ai-id-onboard-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.ai-id-onboarding-card {
+  max-width: 400px;
+  width: 100%;
+  border-radius: 18px;
+  padding: 26px 24px 22px;
+  background: color-mix(in srgb, hsl(240 6% 11%) 86%, transparent);
+  backdrop-filter: blur(28px) saturate(1.5);
+  -webkit-backdrop-filter: blur(28px) saturate(1.5);
+  border: 1px solid hsl(0 0% 100% / 0.1);
+  box-shadow: 0 30px 90px rgb(0 0 0 / 0.6);
+  color: hsl(0 0% 100% / 0.92);
+  font-family: system-ui, sans-serif;
+}
+
+.ai-id-onboarding-title {
+  font-size: 19px;
+  font-weight: 650;
+  margin-bottom: 14px;
+  letter-spacing: -0.01em;
+}
+
+.ai-id-onboarding-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: hsl(0 0% 100% / 0.75);
+  margin-bottom: 20px;
+}
+
+.ai-id-onboarding-steps b {
+  color: hsl(0 0% 100% / 0.95);
+  margin-right: 4px;
+}
+
+.ai-id-onboarding-go {
+  width: 100%;
+  padding: 12px;
+  border-radius: 11px;
+  border: 1px solid hsl(0 0% 100% / 0.16);
+  background: hsl(0 0% 100% / 0.12);
+  color: hsl(0 0% 100% / 0.95);
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+
+.ai-id-onboarding-go:hover {
+  background: hsl(0 0% 100% / 0.2);
 }

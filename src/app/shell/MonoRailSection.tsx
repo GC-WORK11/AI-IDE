@@ -124,13 +124,13 @@ export function MonoRailSection({
             project ? "" : " px-1 text-xs leading-5 text-content/50"
           }`}
         >
-          Monos
+          Agents
         </span>
         {monos.length ? (
           <button
             type="button"
-            title="New mono"
-            aria-label="New mono"
+            title="New agent"
+            aria-label="New agent"
             onClick={() => onCreate(project ? [project] : undefined)}
             className={`grid size-5 shrink-0 place-items-center rounded-md text-content/50 hover:bg-content/8 hover:text-content${
               project ? " -mr-0.5" : ""
@@ -143,7 +143,7 @@ export function MonoRailSection({
       <div className={`flex flex-col gap-px${project ? "" : " px-2"}`}>
         {monos.length === 0 ? (
           <RailAction
-            label="New mono"
+            label="New agent"
             icon={Plus}
             onClick={() => onCreate(project ? [project] : undefined)}
           />

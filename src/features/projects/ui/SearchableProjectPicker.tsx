@@ -537,7 +537,7 @@ export function ProjectPickerPopover({
               className="flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-content/75 hover:bg-content/8 hover:text-content"
             >
               <Plus className="size-4 shrink-0" strokeWidth={1.75} />
-              <span>New mono</span>
+              <span>New agent</span>
             </button>
           ) : null}
           {onOpenProject ? (

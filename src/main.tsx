@@ -138,47 +138,88 @@ void Promise.all([
     performance.mark("monocode:workspace-ready");
     const installedUpdate = windowTransfer ? null : consumeInstalledUpdate();
     
-// Mobile hamburger: real wired state on documentElement, phone widths only.
-// Tapping the button or the scrim toggles the rail overlay; selecting a
-// project inside the rail closes it again.
+// Mobile drawer behavior: the app's own header toggle is the hamburger and
+// already mounts/unmounts the session sidebar. What phone layout needs is
+// drawer presentation around that existing machinery — a scrim behind the
+// sidebar while it is open, tap-outside-to-close, and auto-close when the
+// user picks something inside the drawer. A MutationObserver follows the
+// sidebar's presence so no React internals are touched.
 if (window.matchMedia("(max-width: 700px)").matches) {
-  const burger = document.createElement("button");
-  burger.className = "mobile-hamburger";
-  burger.setAttribute("aria-label", "Open projects");
-  burger.innerHTML =
-    '<svg viewBox="0 0 20 20" fill="none" stroke-width="1.8" stroke-linecap="round"><path d="M3 5h14M3 10h14M3 15h14"/></svg>';
   const scrim = document.createElement("div");
-  scrim.className = "mobile-rail-scrim";
-  const toggle = (open: boolean) => {
-    document.documentElement.classList.toggle("mobile-rail-open", open);
-  };
-  burger.addEventListener("click", () => {
-    // The app's own navigation surface is the header sidebar toggle — the
-    // rail overlay targets whatever mechanism the layout actually renders
-    // at this width rather than a phantom desktop element.
+  scrim.className = "mobile-drawer-scrim";
+  let scrimAttached = false;
+  const sidebarOpen = () =>
+    !!document.querySelector(".inset-rail-host aside");
+  const closeDrawer = () => {
     const appToggle = document.querySelector(
       'button[aria-label^="Toggle Sidebar"]',
     ) as HTMLButtonElement | null;
-    if (appToggle) {
-      appToggle.click();
-      toggle(true);
-    } else {
-      toggle(!document.documentElement.classList.contains("mobile-rail-open"));
+    if (sidebarOpen() && appToggle) appToggle.click();
+  };
+  const syncScrim = () => {
+    const open = sidebarOpen();
+    if (open && !scrimAttached) {
+      document.body.appendChild(scrim);
+      scrimAttached = true;
+      requestAnimationFrame(() => scrim.classList.add("visible"));
+    } else if (!open && scrimAttached) {
+      scrim.classList.remove("visible");
+      const node = scrim;
+      window.setTimeout(() => node.remove(), 220);
+      scrimAttached = false;
     }
-  });
-  scrim.addEventListener("click", () => toggle(false));
+  };
+  scrim.addEventListener("click", closeDrawer);
+  // Selecting a chat, project, or view inside the drawer closes it — the
+  // desktop pattern of keeping both visible cannot fit a phone.
   document.addEventListener("click", (event) => {
     const target = event.target as HTMLElement;
     if (
-      document.documentElement.classList.contains("mobile-rail-open") &&
-      target.closest('nav[aria-label="Projects"] button') &&
-      !target.closest('[aria-label="Toggle Projects"]')
+      sidebarOpen() &&
+      target.closest(".inset-rail-host aside button") &&
+      !target.closest('button[aria-label^="Toggle Sidebar"]')
     ) {
-      toggle(false);
+      window.setTimeout(closeDrawer, 60);
     }
   });
-  document.body.appendChild(scrim);
-  document.body.appendChild(burger);
+  new MutationObserver(syncScrim).observe(document.body, {
+    childList: true,
+    subtree: true,
+  });
+  syncScrim();
+}
+
+// First-run onboarding: one small card, three facts, one action. Shown once
+// per device after pairing — the folder picker already auto-surfaces, this
+// explains what the user is looking at instead of dropping them into a
+// dense IDE cold.
+if (!localStorage.getItem("ai-id.onboarded")) {
+  const showOnboarding = () => {
+    if (localStorage.getItem("ai-id.onboarded")) return;
+    if (!document.querySelector("textarea")) {
+      window.setTimeout(showOnboarding, 1500);
+      return;
+    }
+    localStorage.setItem("ai-id.onboarded", "1");
+    const card = document.createElement("div");
+    card.className = "ai-id-onboarding";
+    card.innerHTML = `
+      <div class="ai-id-onboarding-card">
+        <div class="ai-id-onboarding-title">Welcome to AI-IDE</div>
+        <div class="ai-id-onboarding-steps">
+          <div><b>1.</b> Open a folder — your files, terminal and editor live there</div>
+          <div><b>2.</b> Ask the composer anything — it works on your machine</div>
+          <div><b>3.</b> On phone, the top-left button opens your chats and projects</div>
+        </div>
+        <button class="ai-id-onboarding-go" type="button">Get started</button>
+      </div>`;
+    card.querySelector(".ai-id-onboarding-go")!.addEventListener("click", () => {
+      card.classList.add("leaving");
+      window.setTimeout(() => card.remove(), 260);
+    });
+    document.body.appendChild(card);
+  };
+  window.setTimeout(showOnboarding, 2500);
 }
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
