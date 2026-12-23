@@ -218,7 +218,10 @@ async function main() {
   // The hosted canonical frontend is preferred when deployed: it loads fast
   // worldwide and connects back through the tunnel, while the secret still
   // never reaches the host — it stays inside the URL fragment.
-  const hostedBase = process.env.AI_ID_HOSTED_URL;
+  // The project's canonical hosted frontend, exactly like app.t3.codes for
+  // T3CODE: fast static shell worldwide, pairing secret never reaches it.
+  // Self-hosters override with their own deployment.
+  const hostedBase = process.env.AI_ID_HOSTED_URL ?? "https://ai-ide-psi.vercel.app";
   const hostedLink = hostedBase
     ? `${hostedBase.replace(/\/+$/, "")}/?connect=${encodeURIComponent(pairingUrl)}#access=${encodeURIComponent(password)}`
     : null;
