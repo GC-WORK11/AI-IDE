@@ -4585,15 +4585,15 @@ html.ai-id-web .mobile-drawer-scrim.visible {
    Advanced power surfaces (Inbox, Notes, Automations, the agents promo card)
    are hidden from the default chrome. Purely visual: no behavior changes.
    ========================================================================== */
-html.ai-id-web aside button[aria-label="Notes"],
-html.ai-id-web aside button[aria-label="Automations"],
-html.ai-id-web aside button[aria-label^="Inbox"] {
+html.ai-id-web button[aria-label="Notes"],
+html.ai-id-web button[aria-label="Automations"],
+html.ai-id-web button[aria-label^="Inbox"] {
   display: none;
 }
 
 /* The agents promo card is onboarding-grade clutter once the product is in use. */
-html.ai-id-web aside [class*="mono-intro"],
-html.ai-id-web aside [data-mono-intro] {
+html.ai-id-web [class*="mono-intro"],
+html.ai-id-web [data-mono-intro] {
   display: none;
 }
 
