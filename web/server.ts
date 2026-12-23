@@ -1062,11 +1062,18 @@ export async function startWebServer(options: {
   } catch {
     // First boot — no devices paired yet.
   }
-  const persistDeviceTokens = async () => {
-    const lines = [...deviceTokens.entries()].map(([digest, entry]) => `${digest} ${entry.createdAt}`);
-    const staging = `${deviceLedgerPath}.tmp`;
-    await writeFile(staging, lines.join("\n") + (lines.length ? "\n" : ""), { encoding: "utf8", mode: 0o600 });
-    await rename(staging, deviceLedgerPath);
+  // Serialized: concurrent writers sharing one staging path would interleave
+  // partial files, and callers await the chain so a revocation is durable
+  // before its success answer leaves the server.
+  let deviceLedgerWrite: Promise<void> = Promise.resolve();
+  const persistDeviceTokens = () => {
+    deviceLedgerWrite = deviceLedgerWrite.then(async () => {
+      const lines = [...deviceTokens.entries()].map(([digest, entry]) => `${digest} ${entry.createdAt}`);
+      const staging = `${deviceLedgerPath}.tmp`;
+      await writeFile(staging, lines.join("\n") + (lines.length ? "\n" : ""), { encoding: "utf8", mode: 0o600 });
+      await rename(staging, deviceLedgerPath);
+    });
+    return deviceLedgerWrite;
   };
   const secureCookies = process.env.AI_ID_SECURE_COOKIES === "1" || process.env.AI_ID_TRUSTED_TLS_PROXY === "1";
   // Per-request TLS detection: behind a tunnel or reverse proxy the scheme
@@ -1165,6 +1172,8 @@ export async function startWebServer(options: {
     // scan away. Expired entries are dropped as they are seen.
     if (entry.createdAt + DEVICE_TOKEN_MAX_AGE_MS <= Date.now()) {
       deviceTokens.delete(deviceTokenDigest(token));
+      // Hygiene sweep, not a revocation: the credential is already dead by
+      // age, so a lost ledger write resurrects nothing usable.
       void persistDeviceTokens().catch(() => undefined);
       return false;
     }
@@ -1633,7 +1642,7 @@ export async function startWebServer(options: {
           // redemption only flips the in-memory flag for this boot.
           const deviceToken = randomBytes(24).toString("base64url");
           deviceTokens.set(deviceTokenDigest(deviceToken), { createdAt: Date.now() });
-          void persistDeviceTokens().catch(() => undefined);
+          await persistDeviceTokens().catch(() => undefined);
           sendJson(response, 200, { deviceToken });
           return;
         }
@@ -1686,7 +1695,7 @@ export async function startWebServer(options: {
           const presented =
             request.headers.authorization?.match(/^Bearer (.+)$/)?.[1] ?? cookies(request).get(COOKIE) ?? "";
           if (presented && deviceTokens.delete(deviceTokenDigest(presented))) {
-            void persistDeviceTokens().catch(() => undefined);
+            await persistDeviceTokens().catch(() => undefined);
             closeEventClients();
           }
           response.writeHead(204, {
@@ -1701,7 +1710,10 @@ export async function startWebServer(options: {
           // from the laptop that is still paired.
           const input = await readBody(request).catch(() => ({}));
           const target = typeof input.deviceToken === "string" ? input.deviceToken : "";
-          if (target && deviceTokens.delete(deviceTokenDigest(target))) closeEventClients();
+          if (target && deviceTokens.delete(deviceTokenDigest(target))) {
+            await persistDeviceTokens().catch(() => undefined);
+            closeEventClients();
+          }
           response.writeHead(204);
           response.end();
           return;
