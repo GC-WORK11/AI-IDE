@@ -9,26 +9,73 @@ const target = new EventTarget();
 
 import { apiUrl, pairToken } from "./core";
 
-if (typeof EventSource !== "undefined") {
-  // EventSource cannot carry authorization headers, so a paired client
-  // authenticates the stream with the key as a query parameter; the server
-  // accepts it only on the events endpoint. Same-origin clients keep the
-  // cookie flow and put nothing in the URL at all.
-  const paired = pairToken();
-  const eventsUrl = paired
-    ? `${apiUrl("/web/events")}?access_token=${encodeURIComponent(paired)}`
-    : apiUrl("/web/events");
-  const source = new EventSource(eventsUrl);
-  source.onmessage = (message) => {
+if (typeof WebSocket !== "undefined") {
+  // Events ride a WebSocket: unlike SSE it streams bidirectionally through
+  // buffering proxies and tunnels, and unlike either it never carries the
+  // access key — each connection redeems a single-use thirty-second ticket
+  // minted by an authenticated POST. Reconnects mint a fresh ticket, so an
+  // observed URL is never reusable.
+  const mintTicket = async (): Promise<string | null> => {
     try {
-      const value = JSON.parse(message.data) as { event?: string; payload?: unknown };
-      if (typeof value.event === "string") {
-        target.dispatchEvent(new CustomEvent(value.event, { detail: value.payload }));
-      }
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "X-AI-ID-Request": "1",
+      };
+      const paired = pairToken();
+      if (paired) headers.Authorization = `Bearer ${paired}`;
+      const response = await fetch(apiUrl("/web/events-ticket"), {
+        method: "POST",
+        headers,
+        body: "{}",
+      });
+      if (!response.ok) return null;
+      const value = (await response.json()) as { ticket?: string };
+      return typeof value.ticket === "string" ? value.ticket : null;
     } catch {
-      // Ignore a malformed server event; EventSource keeps the stream alive.
+      return null;
     }
   };
+
+  let socket: WebSocket | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  const connect = async () => {
+    const ticket = await mintTicket();
+    if (!ticket) {
+      reconnectTimer = setTimeout(connect, 2_000);
+      return;
+    }
+    const base = apiUrl("/web/events-ws");
+    const wsUrl = `${base.replace(/^http/, "ws")}?ticket=${encodeURIComponent(ticket)}`;
+    try {
+      socket = new WebSocket(wsUrl);
+    } catch {
+      reconnectTimer = setTimeout(connect, 2_000);
+      return;
+    }
+    socket.onmessage = (message) => {
+      try {
+        const value = JSON.parse(String(message.data)) as { event?: string; payload?: unknown };
+        if (typeof value.event === "string") {
+          target.dispatchEvent(new CustomEvent(value.event, { detail: value.payload }));
+        }
+      } catch {
+        // Ignore a malformed server event; the socket stays alive.
+      }
+    };
+    socket.onclose = () => {
+      socket = null;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(connect, 1_000);
+    };
+    socket.onerror = () => {
+      try {
+        socket?.close();
+      } catch {
+        /* already closed */
+      }
+    };
+  };
+  void connect();
 }
 
 export async function listen<T>(

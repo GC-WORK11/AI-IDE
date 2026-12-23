@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { WebSocketServer } from "ws";
 import { createReadStream, existsSync } from "node:fs";
 import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
@@ -333,10 +334,11 @@ const pairToken=(location.hash.match(/access=([A-Za-z0-9_-]+)/)||[])[1];
 if(pairToken){
   history.replaceState(null,'',location.pathname+location.search);
   const r=await fetch('/web/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:pairToken})});
-  if(r.ok){location.href=new URLSearchParams(location.search).get('next')||'/'}
+  if(r.ok){const raw=new URLSearchParams(location.search).get('next')||'/';const dest=new URL(raw,location.origin);location.href=dest.origin===location.origin?raw:'/'}
   else document.querySelector('.error').textContent='This pairing link did not match a running server.';
 }
-if(location.search.includes('bad'))document.querySelector('.error').textContent='That access key did not match.';document.getElementById('local').addEventListener('click',async()=>{const r=await fetch('/web/login-local',{method:'POST'});if(r.ok)location.href=new URLSearchParams(location.search).get('next')||'/';else document.querySelector('.error').textContent='Local one-click sign-in is unavailable here; use the access key.'});document.querySelector('form').addEventListener('submit',async(e)=>{e.preventDefault();const token=new FormData(e.target).get('token');const r=await fetch('/web/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token})});location.href=r.ok?new URLSearchParams(location.search).get('next')||'/':'/login?bad=1'})})()</script></form></body></html>`;
+if(location.search.includes('bad'))document.querySelector('.error').textContent='That access key did not match.';const safeNext=()=>{const raw=new URLSearchParams(location.search).get('next')||'/';const dest=new URL(raw,location.origin);return dest.origin===location.origin?raw:'/'};
+document.getElementById('local').addEventListener('click',async()=>{const r=await fetch('/web/login-local',{method:'POST'});if(r.ok)location.href=safeNext();else document.querySelector('.error').textContent='Local one-click sign-in is unavailable here; use the access key.'});document.querySelector('form').addEventListener('submit',async(e)=>{e.preventDefault();const token=new FormData(e.target).get('token');const r=await fetch('/web/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token})});location.href=r.ok?safeNext():'/login?bad=1'})})()</script></form></body></html>`;
 
 type WebBootstrap = {
   homeDir: string;
@@ -921,9 +923,52 @@ export async function startWebServer(options: {
   await connections.upsert(self);
   const access = await accessToken(dataDir);
   const secureCookies = process.env.AI_ID_SECURE_COOKIES === "1" || process.env.AI_ID_TRUSTED_TLS_PROXY === "1";
+  // Per-request TLS detection: behind a tunnel or reverse proxy the scheme
+  // arrives in forwarding headers even when the socket itself is plaintext.
+  const requestIsHttps = (request: IncomingMessage) => {
+    if (secureCookies) return true;
+    const forwarded = request.headers["x-forwarded-proto"];
+    if (typeof forwarded === "string" && forwarded.split(",")[0]?.trim() === "https") return true;
+    const cfVisitor = request.headers["cf-visitor"];
+    return typeof cfVisitor === "string" && cfVisitor.includes('"scheme":"https"');
+  };
+  // Single-use event tickets: minted by an authenticated POST, random 192
+  // bits, thirty seconds to live, deleted on first use. The long-lived access
+  // key never appears in any WebSocket or EventSource URL.
+  const eventTickets = new Map<string, number>();
+  const mintEventTicket = () => {
+    const ticket = randomBytes(24).toString("base64url");
+    eventTickets.set(ticket, Date.now() + 30_000);
+    if (eventTickets.size > 256) {
+      const now = Date.now();
+      for (const [key, expiry] of eventTickets) if (expiry <= now) eventTickets.delete(key);
+      if (eventTickets.size > 256) eventTickets.delete(eventTickets.keys().next().value!);
+    }
+    return ticket;
+  };
+  const redeemEventTicket = (ticket: string) => {
+    const expiry = eventTickets.get(ticket);
+    eventTickets.delete(ticket);
+    return expiry !== undefined && expiry > Date.now();
+  };
+  let wsServer: WebSocketServer | null = null;
+  const wsClients = new Set<{ send: (data: string) => void; close: () => void; bufferedAmount?: number }>();
   const eventClients = new Set<ServerResponse>();
   const broadcastEvent = (event: string, payload: unknown) => {
-    const frame = `data: ${JSON.stringify({ event, payload })}\n\n`;
+    const message = JSON.stringify({ event, payload });
+    for (const client of [...wsClients]) {
+      try {
+        if ((client.bufferedAmount ?? 0) > 4 * 1024 * 1024) {
+          wsClients.delete(client);
+          client.close();
+          continue;
+        }
+        client.send(message);
+      } catch {
+        wsClients.delete(client);
+      }
+    }
+    const frame = `data: ${message}\n\n`;
     for (const client of [...eventClients]) {
       try {
         client.write(frame);
@@ -946,11 +991,17 @@ export async function startWebServer(options: {
   const authorized = (request: IncomingMessage) => {
     const bearer = request.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
     if (bearer && sameSecret(bearer, access.token)) return true;
-    // EventSource cannot send headers, so paired clients pass the key in the
-    // query. The tunnel endpoint is HTTPS end-to-end and nothing on this
-    // server logs request URLs, so the exposure matches a bearer token's.
-    const query = new URL(request.url ?? "/", "http://localhost").searchParams.get("access_token");
-    if (query && sameSecret(query, access.token)) return true;
+    // Cross-origin callers authenticate with the bearer key only: cookies
+    // are a same-origin credential and never count on a reflected-Origin
+    // request, regardless of what the client offers.
+    const origin = request.headers.origin;
+    if (origin) {
+      try {
+        if (new URL(origin).host !== request.headers.host) return false;
+      } catch {
+        return false;
+      }
+    }
     const cookie = cookies(request).get(COOKIE);
     return !!cookie && sameSecret(cookie, access.token);
   };
@@ -1293,6 +1344,7 @@ export async function startWebServer(options: {
             return;
           }
         }
+        response.setHeader("X-Frame-Options", "DENY");
         const url = new URL(request.url ?? "/", "http://local");
         if (url.pathname === "/login") {
           login(response, url.searchParams.has("bad"));
@@ -1306,7 +1358,7 @@ export async function startWebServer(options: {
             return;
           }
           response.writeHead(204, {
-            "Set-Cookie": `${COOKIE}=${encodeURIComponent(access.token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000${secureCookies ? "; Secure" : ""}`,
+            "Set-Cookie": `${COOKIE}=${encodeURIComponent(access.token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000${secureCookies || requestIsHttps(request) ? "; Secure" : ""}`,
             "Cache-Control": "no-store",
           });
           response.end();
@@ -1322,7 +1374,7 @@ export async function startWebServer(options: {
           if (typeof body.token === "string" && sameSecret(body.token, access.token)) {
             loginFailures.delete(key);
             response.writeHead(204, {
-              "Set-Cookie": `${COOKIE}=${encodeURIComponent(access.token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000${secureCookies ? "; Secure" : ""}`,
+              "Set-Cookie": `${COOKIE}=${encodeURIComponent(access.token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000${secureCookies || requestIsHttps(request) ? "; Secure" : ""}`,
               "Cache-Control": "no-store",
             });
             response.end();
@@ -1353,16 +1405,40 @@ export async function startWebServer(options: {
           sendJson(response, 200, { name: "AI-IDE", version, ...bootstrap });
           return;
         }
+        if (url.pathname === "/web/events-ticket" && request.method === "POST") {
+          if (request.headers["x-ai-id-request"] !== "1") {
+            sendJson(response, 403, { error: "Unsupported request origin" });
+            return;
+          }
+          sendJson(response, 200, { ticket: mintEventTicket(), expiresInMs: 30_000 });
+          return;
+        }
         if (url.pathname === "/web/events" && request.method === "GET") {
           response.writeHead(200, {
-            "Content-Type": "text/event-stream; charset=utf-8",
+            "Content-Type": "text/event-stream",
             "Cache-Control": "no-store",
             Connection: "keep-alive",
             "X-Accel-Buffering": "no",
           });
-          response.write("retry: 1000\n\n");
+          // Streaming proxies (including the tunnel edge) hold small writes
+          // in their own buffers: the padding comment pushes the first flush
+          // past typical proxy thresholds, and the heartbeat keeps later
+          // bytes flowing instead of pooling behind an idle stream.
+          response.write(`retry: 1000\n: ${"x".repeat(4096)}\n\n`);
           eventClients.add(response);
-          request.on("close", () => eventClients.delete(response));
+          const heartbeat = setInterval(() => {
+            try {
+              response.write(": keepalive\n\n");
+            } catch {
+              clearInterval(heartbeat);
+              eventClients.delete(response);
+            }
+          }, 12_000);
+          heartbeat.unref?.();
+          request.on("close", () => {
+            clearInterval(heartbeat);
+            eventClients.delete(response);
+          });
           return;
         }
         if (url.pathname === "/web/invoke-batch" && request.method === "POST") {
@@ -1476,6 +1552,40 @@ export async function startWebServer(options: {
   const bind = requestedBind;
   await new Promise<void>((resolvePromise, reject) => {
     server.once("error", reject);
+    server.on("upgrade", (request, socket, head) => {
+      void (async () => {
+        try {
+          const upgradeUrl = new URL(request.url ?? "/", "http://localhost");
+          if (upgradeUrl.pathname !== "/web/events-ws") {
+            socket.destroy();
+            return;
+          }
+          const ticket = upgradeUrl.searchParams.get("ticket") ?? "";
+          if (!ticket || !redeemEventTicket(ticket)) {
+            socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+            socket.destroy();
+            return;
+          }
+          const wss = wsServer ?? new WebSocketServer({ noServer: true });
+          wsServer = wss;
+          wss.handleUpgrade(request, socket, head, (ws) => {
+            const client = {
+              send: (data: string) => ws.send(data),
+              close: () => ws.close(),
+              get bufferedAmount() {
+                return ws.bufferedAmount;
+              },
+            };
+            wsClients.add(client);
+            ws.on("close", () => wsClients.delete(client));
+            ws.on("error", () => wsClients.delete(client));
+          });
+        } catch (error) {
+          if (process.env.AI_ID_DEBUG_WS) console.error("upgrade failed:", error);
+          socket.destroy();
+        }
+      })();
+    });
     server.listen(port, bind, resolvePromise);
   });
 

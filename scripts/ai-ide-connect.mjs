@@ -31,7 +31,23 @@ const flag = (name) => {
 const has = (name) => args.includes(`--${name}`);
 
 const port = Number(flag("port") ?? process.env.AI_ID_PORT ?? 3773);
-const password = flag("password") ?? process.env.AI_ID_PASSWORD ?? randomBytes(18).toString("base64url");
+if (flag("password") !== null) {
+  console.error("Pass the password as AI_ID_PASSWORD instead — command line arguments are visible to every process on this machine and land in shell history.");
+  process.exit(1);
+}
+const password = process.env.AI_ID_PASSWORD ?? randomBytes(18).toString("base64url");
+// Internet-exposed pairing needs real entropy, not memorable strings: a weak
+// key on a public tunnel is one casual guess away from a full shell on this
+// machine. Local development can override explicitly.
+if (
+  process.env.AI_ID_PASSWORD &&
+  password.length < 16 &&
+  process.env.AI_ID_UNSAFE_WEAK_PASSWORD !== "1"
+) {
+  console.error("That password is too weak for a machine reachable from the internet (16+ characters required).");
+  console.error("Use a longer one, omit AI_ID_PASSWORD for a generated key, or set AI_ID_UNSAFE_WEAK_PASSWORD=1 for local-only development.");
+  process.exit(1);
+}
 if (password.length < 12) {
   console.error("AI-IDE access keys must be at least 12 characters.");
   process.exit(1);

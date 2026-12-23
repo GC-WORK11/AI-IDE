@@ -14,6 +14,11 @@ await build({
     ".py": "text",
   },
   define: { "import.meta.hot": "undefined" },
+  // ws is CommonJS; bundled into ESM output its lazy requires need a real
+  // require function or the server dies at startup.
+  banner: {
+    js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);',
+  },
   sourcemap: true,
 });
 

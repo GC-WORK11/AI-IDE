@@ -5,6 +5,7 @@ const STORE_PREFIX = "ai-id.local-command.";
 
 const PAIR_CONNECT_KEY = "ai-id.pair.connect";
 const PAIR_TOKEN_KEY = "ai-id.pair.token";
+let pairBootstrap: Promise<void> = Promise.resolve();
 
 if (typeof window !== "undefined" && typeof window.location !== "undefined") {
   try {
@@ -12,9 +13,30 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
     const connect = params.get("connect");
     const fragmentToken = /(?:^|[#&])access=([A-Za-z0-9_-]+)/.exec(window.location.hash)?.[1];
     if (connect) {
-      if (/^https:\/\//.test(connect) || /^http:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(connect)) {
-        localStorage.setItem(PAIR_CONNECT_KEY, connect.replace(/\/+$/, ""));
-        if (fragmentToken) localStorage.setItem(PAIR_TOKEN_KEY, fragmentToken);
+      // Endpoint and key bind atomically: a link pointing at a different
+      // machine replaces both or neither, so a key is never sent anywhere
+      // the link that carried it did not name.
+      localStorage.removeItem(PAIR_CONNECT_KEY);
+      localStorage.removeItem(PAIR_TOKEN_KEY);
+      let endpoint: string | null = null;
+      try {
+        const parsed = new URL(connect);
+        const loopback =
+          parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "[::1]";
+        const canonical =
+          !parsed.username &&
+          !parsed.password &&
+          !parsed.search &&
+          !parsed.hash &&
+          (parsed.pathname === "/" || parsed.pathname === "") &&
+          (parsed.protocol === "https:" || (parsed.protocol === "http:" && loopback));
+        if (canonical) endpoint = parsed.origin;
+      } catch {
+        endpoint = null;
+      }
+      if (fragmentToken && endpoint) {
+        localStorage.setItem(PAIR_CONNECT_KEY, endpoint);
+        localStorage.setItem(PAIR_TOKEN_KEY, fragmentToken);
       }
       params.delete("connect");
       const search = params.size ? `?${params}` : "";
@@ -27,24 +49,37 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
       // gives the same-origin flow — module evaluation cannot continue until
       // the bootstrap exists, which is precisely the invariant the inline
       // variant provides.
-      try {
-        const token = localStorage.getItem(PAIR_TOKEN_KEY);
-        if (token) {
-          const xhr = new XMLHttpRequest();
-          xhr.open("GET", `${localStorage.getItem(PAIR_CONNECT_KEY)}/web/bootstrap?access_token=${encodeURIComponent(token)}`, false);
-          xhr.setRequestHeader("Authorization", `Bearer ${token}`);
-          xhr.send();
-          if (xhr.status >= 200 && xhr.status < 300) {
-            const value = JSON.parse(xhr.responseText) as Record<string, unknown>;
-            delete value.name;
-            delete value.version;
-            (window as { __AI_ID_BOOTSTRAP__?: unknown }).__AI_ID_BOOTSTRAP__ = value;
+      // The bootstrap is fetched asynchronously with a hard timeout; feature
+      // code reads it after the first invoke round-trip at the earliest, and
+      // every invoke waits for this read to settle first, so ordering stays
+      // deterministic without a synchronous request that a dead or hostile
+      // endpoint could use to freeze the tab.
+      pairBootstrap = (async () => {
+        try {
+          const token = localStorage.getItem(PAIR_TOKEN_KEY);
+          const connectEndpoint = localStorage.getItem(PAIR_CONNECT_KEY);
+          if (!token || !connectEndpoint) return;
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 4_000);
+          try {
+            const response = await fetch(`${connectEndpoint}/web/bootstrap`, {
+              headers: { Authorization: `Bearer ${token}` },
+              signal: controller.signal,
+            });
+            if (response.ok) {
+              const value = (await response.json()) as Record<string, unknown>;
+              delete value.name;
+              delete value.version;
+              (window as { __AI_ID_BOOTSTRAP__?: unknown }).__AI_ID_BOOTSTRAP__ = value;
+            }
+          } finally {
+            clearTimeout(timeout);
           }
+        } catch {
+          // Without the bootstrap the app still boots; it simply has no
+          // launch project, like a fresh server with nothing to open.
         }
-      } catch {
-        // Without the bootstrap the app still boots; it simply has no launch
-        // project, exactly like a fresh server with nothing to open.
-      }
+      })();
     } else if (fragmentToken) {
       // Same-origin pairing (the tunnel's own login flow handles the cookie);
       // the key still never belongs in the address bar.
@@ -557,11 +592,11 @@ export async function invoke<T>(
   const local = localCommand(command, args ?? {});
   if (local.handled) return local.value as T;
   if (/^pty_(write|resize|spawn|kill|kill_all|status)$/.test(command)) {
-    const run = ptyChain.then(() => webInvoke<T>(command, args ?? {}));
+    const run = ptyChain.then(() => pairBootstrap).then(() => webInvoke<T>(command, args ?? {}));
     ptyChain = run.catch(() => undefined);
     return run;
   }
-  return webInvoke<T>(command, args ?? {});
+  return pairBootstrap.then(() => webInvoke<T>(command, args ?? {}));
 }
 
 export function isTauri(): boolean {

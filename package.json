@@ -86,7 +86,8 @@
     "rehype-harden": "^1.1.8",
     "remend": "^1.3.0",
     "shiki": "^3.23.0",
-    "streamdown": "^2.5.0"
+    "streamdown": "^2.5.0",
+    "ws": "^8.18.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0",
