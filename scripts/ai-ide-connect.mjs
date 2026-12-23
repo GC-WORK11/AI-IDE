@@ -15,7 +15,7 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, chmodSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, platform, arch, tmpdir } from "node:os";
@@ -112,6 +112,19 @@ async function mintThroughRunningServer() {
     if (!existsSync(keyPath)) return null;
     const rootKey = readFileSync(keyPath, "utf8").trim();
     if (!rootKey) return null;
+    // Mutual proof before the root key crosses the wire: anything squatting
+    // the loopback port cannot answer an HMAC keyed with the root it does
+    // not hold, so a port race cannot harvest the machine-wide credential.
+    const challenge = randomBytes(18).toString("base64url");
+    const expected = createHmac("sha256", rootKey).update(challenge).digest("hex");
+    const proofResponse = await fetch(`http://127.0.0.1:${port}/web/pair/proof`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ challenge }),
+    });
+    if (!proofResponse.ok) return null;
+    const proofBody = await proofResponse.json();
+    if (typeof proofBody.proof !== "string" || proofBody.proof !== expected) return null;
     const response = await fetch(`http://127.0.0.1:${port}/web/pair/mint`, {
       method: "POST",
       headers: { authorization: `Bearer ${rootKey}`, "content-type": "application/json" },

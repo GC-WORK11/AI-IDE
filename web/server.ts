@@ -4,7 +4,7 @@ import { createReadStream } from "node:fs";
 import { appendFile, mkdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { brotliCompressSync, gzipSync, constants as zlibConstants } from "node:zlib";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
@@ -1543,6 +1543,24 @@ export async function startWebServer(options: {
             "Cache-Control": "no-store",
           });
           response.end();
+          return;
+        }
+        if (url.pathname === "/web/pair/proof" && request.method === "POST") {
+          // Loopback operators prove the listener is the genuine server
+          // before sending it the root key: anything squatting the port
+          // cannot answer an HMAC keyed with a secret it does not hold.
+          if (!loopbackHostHeader(request.headers.host)) {
+            sendJson(response, 403, { error: "Loopback operators only" });
+            return;
+          }
+          const input = await readBody(request).catch(() => ({}));
+          const challenge = typeof input.challenge === "string" ? input.challenge : "";
+          if (!challenge || challenge.length > 512) {
+            sendJson(response, 400, { error: "Challenge required" });
+            return;
+          }
+          const proof = createHmac("sha256", access.token).update(challenge).digest("hex");
+          sendJson(response, 200, { proof });
           return;
         }
         if (url.pathname === "/web/pair/mint" && request.method === "POST") {
