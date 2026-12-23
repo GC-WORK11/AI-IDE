@@ -316,13 +316,12 @@ async function main() {
     if (!ready) step("the tunnel is slow to propagate; the link may need a retry in a few seconds");
   }
   const link = `${pairingUrl}/#access=${encodeURIComponent(password)}`;
-  // The hosted canonical frontend is preferred when deployed: it loads fast
-  // worldwide and connects back through the tunnel, while the secret still
-  // never reaches the host — it stays inside the URL fragment.
-  // The project's canonical hosted frontend, exactly like app.t3.codes for
-  // T3CODE: fast static shell worldwide, pairing secret never reaches it.
-  // Self-hosters override with their own deployment.
-  const hostedBase = process.env.AI_ID_HOSTED_URL ?? "https://ai-ide-psi.vercel.app";
+  // The primary link is same-origin: the machine server itself serves the
+  // shell, so the client and server can never skew — a hosted shell that
+  // lags the server build has repeatedly shipped stale pairing logic to
+  // fresh users. AI_ID_HOSTED_URL remains as an explicit opt-in for a
+  // fast worldwide static shell whose operator keeps it in lockstep.
+  const hostedBase = process.env.AI_ID_HOSTED_URL ?? null;
   const hostedLink = hostedBase
     ? `${hostedBase.replace(/\/+$/, "")}/?connect=${encodeURIComponent(pairingUrl)}#access=${encodeURIComponent(password)}`
     : null;
@@ -334,7 +333,7 @@ async function main() {
   } catch {
     // The QR is a convenience; the links below are the real interface.
   }
-  const shown = hostedLink ?? link;
+  const shown = link;
   if (qrcode) {
     const art = await qrcode.toString(shown, { type: "terminal", small: true }).catch(() => null);
     if (art) console.log(art);
