@@ -27,6 +27,9 @@ const npmCommand = platform() === "win32" ? "npm.cmd" : "npm";
 // The server must open in the directory the operator stood in, not the
 // AI-IDE install tree — otherwise first pairing lands on our own source.
 const invocationCwd = process.cwd();
+const shareMode = process.argv.includes("--share") || !!process.env.AI_ID_SHARE_SECRET;
+const shareSecret = process.env.AI_ID_SHARE_SECRET ??
+  (shareMode ? randomBytes(18).toString("base64url") : null);
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -149,6 +152,14 @@ async function mintThroughRunningServer() {
 async function ensureServer() {
   if (await serverUp()) {
     step(`reusing the AI-IDE server already listening on port ${port}`);
+    if (shareSecret) {
+      // The running server was started without this share secret — env never
+      // reaches an already-running process — so every printed share link
+      // would be dead on arrival for every friend.
+      console.error("An AI-IDE server is already running WITHOUT this share credential.");
+      console.error("Stop it first (pkill -f ai-id-server) and re-run with --share, or share its own printed link.");
+      process.exit(1);
+    }
     const minted = await mintThroughRunningServer();
     if (minted) {
       password = minted;
@@ -175,7 +186,7 @@ async function ensureServer() {
         // An operator-provided share secret makes every printed link multi-use:
         // every friend enrolls from the same QR instead of the first scan
         // consuming the only enrollment.
-        ...(process.env.AI_ID_SHARE_SECRET ? { AI_ID_SHARE_SECRET: process.env.AI_ID_SHARE_SECRET } : {}),
+        ...(shareSecret ? { AI_ID_SHARE_SECRET: shareSecret } : {}),
         // Same-origin pairing authenticates with a cookie; without Secure it
         // rides the plaintext first-hop before the edge redirect.
         AI_ID_SECURE_COOKIES: "1",
@@ -334,7 +345,7 @@ async function main() {
     }
     if (!ready) step("the tunnel is slow to propagate; the link may need a retry in a few seconds");
   }
-  const printable = process.env.AI_ID_SHARE_SECRET ?? password;
+  const printable = shareSecret ?? password;
   const link = `${pairingUrl}/#access=${encodeURIComponent(printable)}`;
   // The primary link is same-origin: the machine server itself serves the
   // shell, so the client and server can never skew — a hosted shell that
