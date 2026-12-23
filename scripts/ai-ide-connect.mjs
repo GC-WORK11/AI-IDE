@@ -154,7 +154,18 @@ async function ensureServer() {
   child.unref();
   for (let attempt = 0; attempt < 60; attempt++) {
     await new Promise((resolve) => setTimeout(resolve, 500));
-    if (await serverUp()) return child;
+    if (await serverUp()) {
+      // The startup secret is one-boot-only: on any later run with the same
+      // operator-chosen password the server mints it dead on arrival, and a
+      // printed dead link is the worst failure mode. Mint fresh randomness
+      // through the running server in every path — that is always what the
+      // printed link carries. When the very first boot's startup secret is
+      // still live, the mint simply replaces it as the printed credential;
+      // both work, and the minted one never lies.
+      const minted = await mintThroughRunningServer();
+      if (minted) password = minted;
+      return child;
+    }
   }
   console.error("The AI-IDE server did not start; run it manually to see the error.");
   process.exit(1);
@@ -162,10 +173,12 @@ async function ensureServer() {
 
 const CLOUDFLARED_VERSION = "2026.12.2";
 const CLOUDFLARED_SHA256 = {
-  // Verified against the official GitHub release artifact for 2026.12.2.
-  // Platforms without a pinned digest are never auto-downloaded: install
-  // cloudflared manually there and it will be picked up from PATH.
+  // Verified against the official cloudflared 2026.12.2 release artifacts.
   "linux-x64": "758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2",
+  "linux-arm64": "4dcab96c353485a9b7f3919c2762f2875560553469460c821a696b6f16e2d947",
+  "darwin-x64": "f64432dc7b116f78f70853900cc2bb2fd8bc2d9b38acd704b23dcdce2cacfa97",
+  "darwin-arm64": "9a01239dc2fbdb1af4b7ea7230db612069ae2e6a2ca4466ee70e18b04b7156e3",
+  "win32-x64": "6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264",
 };
 
 function cloudflaredTarget() {
