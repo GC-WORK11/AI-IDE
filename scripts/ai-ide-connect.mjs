@@ -262,6 +262,24 @@ async function main() {
       step(`tunnel unavailable (${error.message}); falling back to the local address`);
     }
   }
+  if (tunnel) {
+    step("waiting for the tunnel edge to propagate…");
+    const host = new URL(pairingUrl).host;
+    let ready = false;
+    for (let attempt = 0; attempt < 30; attempt++) {
+      try {
+        const probe = await fetch(`https://${host}/login`, { redirect: "manual" });
+        if (probe.status > 0) {
+          ready = true;
+          break;
+        }
+      } catch {
+        // edge not answering yet
+      }
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+    }
+    if (!ready) step("the tunnel is slow to propagate; the link may need a retry in a few seconds");
+  }
   const link = `${pairingUrl}/#access=${encodeURIComponent(password)}`;
   // The hosted canonical frontend is preferred when deployed: it loads fast
   // worldwide and connects back through the tunnel, while the secret still

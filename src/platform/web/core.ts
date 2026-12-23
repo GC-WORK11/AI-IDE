@@ -109,20 +109,31 @@ if (typeof window !== "undefined" && typeof window.location !== "undefined") {
               );
               if (!approved) return;
             }
-            const controller = new AbortController();
-            const redemptionTimeout = setTimeout(() => controller.abort(), 8_000);
-            let response: Response;
-            try {
-              response = await fetch(`${endpoint}/web/pair/redeem`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json", "X-AI-ID-Request": "1" },
-                body: JSON.stringify({ secret: fragmentToken }),
-                signal: controller.signal,
-              });
-            } finally {
-              clearTimeout(redemptionTimeout);
+            let response: Response | null = null;
+            // Network failures here are usually transient — a just-opened
+            // tunnel's DNS edge propagation lags the process by tens of
+            // seconds — while the secret stays valid for minutes. Retry the
+            // transport, never an HTTP answer: a 401 means the secret is
+            // burned or wrong and retrying cannot change that.
+            for (let attempt = 0; attempt < 10; attempt++) {
+              const controller = new AbortController();
+              const redemptionTimeout = setTimeout(() => controller.abort(), 8_000);
+              try {
+                response = await fetch(`${endpoint}/web/pair/redeem`, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json", "X-AI-ID-Request": "1" },
+                  body: JSON.stringify({ secret: fragmentToken }),
+                  signal: controller.signal,
+                });
+                break;
+              } catch (reason) {
+                if (attempt === 9) throw reason;
+                await new Promise((resolvePromise) => setTimeout(resolvePromise, 2_000 + attempt * 1_000));
+              } finally {
+                clearTimeout(redemptionTimeout);
+              }
             }
-            if (!response.ok) return;
+            if (!response || !response.ok) return;
             const value = (await response.json()) as { deviceToken?: string };
             if (typeof value.deviceToken !== "string" || value.deviceToken.length === 0) return;
             // The credential being replaced stays valid for anyone who copied
