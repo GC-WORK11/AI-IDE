@@ -153,7 +153,18 @@ if (window.matchMedia("(max-width: 700px)").matches) {
     document.documentElement.classList.toggle("mobile-rail-open", open);
   };
   burger.addEventListener("click", () => {
-    toggle(!document.documentElement.classList.contains("mobile-rail-open"));
+    // The app's own navigation surface is the header sidebar toggle — the
+    // rail overlay targets whatever mechanism the layout actually renders
+    // at this width rather than a phantom desktop element.
+    const appToggle = document.querySelector(
+      'button[aria-label^="Toggle Sidebar"]',
+    ) as HTMLButtonElement | null;
+    if (appToggle) {
+      appToggle.click();
+      toggle(true);
+    } else {
+      toggle(!document.documentElement.classList.contains("mobile-rail-open"));
+    }
   });
   scrim.addEventListener("click", () => toggle(false));
   document.addEventListener("click", (event) => {
