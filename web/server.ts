@@ -333,9 +333,10 @@ if(pairSecret){
     const rr=await fetch('/web/pair/redeem',{method:'POST',headers:{'content-type':'application/json','x-ai-id-request':'1'},body:JSON.stringify({secret:pairSecret})});
     if(rr.ok){
       const {deviceToken}=await rr.json();
+      if(existing&&existing!==deviceToken)fetch('/web/device/revoke',{method:'POST',headers:{'content-type':'application/json','x-ai-id-request':'1','authorization':'Bearer '+existing},body:JSON.stringify({deviceToken:existing}),keepalive:true}).catch(()=>{})
       try{localStorage.setItem('ai-id.pair',JSON.stringify({endpoint:location.origin,token:deviceToken}))}catch{}
       const r=await fetch('/web/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:deviceToken})});
-      if(r.ok){try{const oldPair=JSON.parse(localStorage.getItem('ai-id.pair')||'null');if(oldPair&&oldPair.token&&oldPair.token!==deviceToken)fetch('/web/device/revoke',{method:'POST',headers:{'content-type':'application/json','x-ai-id-request':'1','authorization':'Bearer '+oldPair.token},body:JSON.stringify({deviceToken:oldPair.token}),keepalive:true}).catch(()=>{})}catch{}try{localStorage.setItem('ai-id.pair',JSON.stringify({endpoint:location.origin,token:deviceToken}))}catch{}const raw=new URLSearchParams(location.search).get('next')||'/';const dest=new URL(raw,location.origin);location.href=dest.origin===location.origin?raw:'/'}
+      if(r.ok){const raw=new URLSearchParams(location.search).get('next')||'/';const dest=new URL(raw,location.origin);location.href=dest.origin===location.origin?raw:'/'}
     }else document.querySelector('.error').textContent='This pairing link did not match a running server.';
   }catch{document.querySelector('.error').textContent='This pairing link did not match a running server.'}
 }
