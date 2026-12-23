@@ -24,6 +24,9 @@ import { fileURLToPath } from "node:url";
 
 // .cmd shims on Windows need the explicit extension to spawn reliably.
 const npmCommand = platform() === "win32" ? "npm.cmd" : "npm";
+// The server must open in the directory the operator stood in, not the
+// AI-IDE install tree — otherwise first pairing lands on our own source.
+const invocationCwd = process.cwd();
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -157,7 +160,7 @@ async function ensureServer() {
     process.execPath,
     [join(root, "build", "web", "ai-id-server.mjs")],
     {
-      cwd: root,
+      cwd: invocationCwd,
       detached: true,
       stdio: ["ignore", "ignore", "ignore"],
       env: {
