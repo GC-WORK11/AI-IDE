@@ -116,7 +116,10 @@ async function mintThroughRunningServer() {
   try {
     const keyPath = join(effectiveDataDir(), "access-token");
     if (!existsSync(keyPath)) return null;
-    const rootKey = readFileSync(keyPath, "utf8").trim();
+    // An explicit env override IS the server's root key even when the file
+    // holds a different generated one — prefer it or proof/mint fails against
+    // a perfectly healthy server.
+    const rootKey = process.env.AI_ID_ACCESS_TOKEN ?? readFileSync(keyPath, "utf8").trim();
     if (!rootKey) return null;
     // Mutual proof before the root key crosses the wire: anything squatting
     // the loopback port cannot answer an HMAC keyed with the root it does
@@ -237,7 +240,7 @@ async function ensureCloudflared() {
   if (onPath.status === 0 && onPath.stdout.trim()) return onPath.stdout.trim().split("\n")[0];
   step("downloading cloudflared for the secure tunnel (first run only)…");
   const url = `https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/${target}`;
-  const response = await fetch(url);
+  const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
   if (!response.ok) {
     console.error(`cloudflared download failed: HTTP ${response.status}`);
     process.exit(1);
@@ -312,7 +315,7 @@ async function main() {
     let ready = false;
     for (let attempt = 0; attempt < 30; attempt++) {
       try {
-        const probe = await fetch(`https://${host}/login`, { redirect: "manual" });
+        const probe = await fetch(`https://${host}/login`, { redirect: "manual", signal: AbortSignal.timeout(4_000) });
         // Cloudflare answers 530/1033 for a tunnel whose edge has not
         // propagated yet — any 5xx is still a dead edge, only a real
         // backend response means the scan will land on the app.
