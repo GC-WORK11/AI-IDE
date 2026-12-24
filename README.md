@@ -13,6 +13,18 @@
 
 Works with your subscriptions on Claude Code, Codex, Cursor, Grok Build, OpenCode, Antigravity, Pi, omp, fx, Hermes Agent, and Devin. If they’re installed and logged in, AI-IDE can run them. Tabs are sessions. The composer is the input. AI-IDE does not sell tokens.
 
+## Run in your browser (web app)
+
+The fastest way to use AI-IDE — no desktop install, works on any phone or laptop:
+
+```sh
+npm ci
+npm run web:build
+npm run connect
+```
+
+`npm run connect` builds if needed, starts the server, opens a secure tunnel, and prints a QR code plus a pairing link. Open the link on any device and you are signed in — no manual setup. For local-only use: `AI_ID_PORT=3773 npm run web:start` then open `http://127.0.0.1:3773/`. Requires Node 18+ and python3. See [the web app guide](docs/ai-id-web.md) for SSH machines, pairing security, and deployment options.
+
 ## Install
 
 Install and sign in to at least one supported agent first. See [provider setup](docs/providers.md) for instructions.
